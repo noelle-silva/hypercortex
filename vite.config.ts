@@ -3,6 +3,7 @@ import { readFile, cp } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import { devServerPort } from './scripts/lib/launch-config.mjs'
 
 const require = createRequire(import.meta.url)
 const PDFJS_ASSET_ROUTE = '/pdfjs/'
@@ -77,7 +78,8 @@ export default defineConfig({
   plugins: [react(), createPdfjsAssetsPlugin()],
   server: {
     host: '127.0.0.1',
-    port: 1432,
+    // 端口取自启动配置（launch/launch.local.json 的 devServerPort），缺省 1432。
+    port: devServerPort(),
     strictPort: true,
   },
   envPrefix: ['VITE_', 'TAURI_'],

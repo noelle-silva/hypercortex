@@ -29,6 +29,10 @@ flowchart LR
   F --> G[通过明确菜单清理引用]
 ```
 
+## 多开
+
+同一台机器同时跑多份互不干扰，见 [launch/README.md](launch/README.md)。开发启动用 `npm run tauri:dev`，前端开发服务器端口按启动配置对齐。
+
 ## 常用命令
 
 - `npm run build:ui`
