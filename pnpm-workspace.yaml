@@ -1,0 +1,8 @@
+packages:
+  - "."
+allowBuilds:
+  core-js: true
+  es5-ext: true
+  esbuild: true
+  ffmpeg-static: true
+  plyr: true
