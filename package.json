@@ -22,7 +22,7 @@
     "face:new": "node scripts/new-face.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "typecheck:watch": "tsc --noEmit -p tsconfig.json --watch",
-    "tauri": "tauri",
+    "tauri": "node scripts/tauri.mjs",
     "tauri:dev": "node scripts/tauri-dev.mjs",
     "test": "pnpm run test:build && pnpm run test:unit",
     "test:build": "node --test \"scripts/tests/**/*.test.mjs\"",
