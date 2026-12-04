@@ -1,0 +1,14 @@
+{
+  "id": "hyp-cli",
+  "name": "hyp-cli",
+  "description": "Unified read/write CLI for HyperCortex knowledge base",
+  "versionSource": "hyp-cli/version.json",
+  "package": {
+    "windowsExecutable": "hyp.exe",
+    "include": ["hyp-cli/README.md"]
+  },
+  "verify": {
+    "versionArgs": ["--version"],
+    "skipVersionProbe": false
+  }
+}

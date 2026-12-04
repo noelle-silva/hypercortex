@@ -15,6 +15,10 @@ target/
 # ---------- Go 构建产物 ----------
 backend-go/*.exe
 backend-go/*.test
+hyp-cli/*.exe
+hyp-cli/*.test
+hyp-cli/hyp-data/
+hyp-cli/dist/
 *.test.exe
 
 # ---------- 运行时数据（应用运行期落盘，不入库）----------

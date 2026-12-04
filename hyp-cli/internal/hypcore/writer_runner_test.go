@@ -1,0 +1,688 @@
+package hypcore
+
+import (
+	"strings"
+	"testing"
+)
+
+func noteSavePayload(noteID string, dir string, version float64) map[string]any {
+	return map[string]any{
+		"meta": map[string]any{
+			"id":          noteID,
+			"title":       "标题",
+			"description": "",
+			"dir":         dir,
+			"createdAtMs": 1000,
+			"updatedAtMs": version,
+		},
+		"manifest": map[string]any{
+			"schemaVersion": 2,
+			"id":            noteID,
+			"title":         "标题",
+			"description":   "",
+			"tags":          []any{},
+			"createdAtMs":   1000,
+			"updatedAtMs":   version,
+			"faceOrder":     []any{"text"},
+			"faces": map[string]any{
+				"text": map[string]any{"id": "text", "kind": "markdown", "title": "文本", "file": "text.md"},
+			},
+		},
+		"version": version,
+	}
+}
+
+func TestExecuteListFaceKindsRendersKinds(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.listFacePlugins": {[]any{
+			map[string]any{"kind": "markdown", "label": "文本", "defaultFaceId": "text", "defaultFileName": "text.md"},
+			map[string]any{"kind": "html", "label": "HTML", "defaultFaceId": "html", "defaultFileName": "html.html", "settings": []any{
+				map[string]any{"key": "displayMode", "kind": "enum", "label": "HTML 面显示方式", "default": "fixed-fit", "options": []any{
+					map[string]any{"value": "natural", "label": "自然撑开"},
+					map[string]any{"value": "fit-window", "label": "随窗口自适应"},
+					map[string]any{"value": "fixed-fit", "label": "固定视口缩放"},
+				}},
+				map[string]any{"key": "fixedScale", "kind": "number", "label": "HTML 面缩放比例", "default": 0.95, "min": 0.25, "max": 2, "step": 0.01},
+			}},
+		}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{"action": "list_face_kinds"}))
+
+	requireSuccess(t, result)
+	for _, fragment := range []string{
+		"文本（markdown）", "HTML（html）", "默认面 id：text",
+		"设置：无",
+		"设置项 displayMode（enum）", "默认 fixed-fit", "可选 natural/fit-window/fixed-fit",
+		"设置项 fixedScale（number）", "默认 0.95", "范围 0.25~2",
+	} {
+		if !strings.Contains(result.Content, fragment) {
+			t.Fatalf("content %q missing %q", result.Content, fragment)
+		}
+	}
+	calls := f.callList()
+	if len(calls) != 1 || calls[0].Method != "hypercortex.notes.listFacePlugins" {
+		t.Fatalf("calls = %#v", calls)
+	}
+	if auth := f.authList(); len(auth) != 1 || auth[0] != "Bearer key-notes" {
+		t.Fatalf("auth = %#v", auth)
+	}
+}
+
+func TestExecuteCreateNoteSendsInputAndRendersVersion(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.create": {noteSavePayload("note-1", "Notes/2026-09/note-1", 1700)},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":          "create_note",
+		"title":           "新笔记",
+		"noteDescription": "简介",
+		"tags":            []any{"甲", "乙"},
+		"faceKinds":       []any{"markdown"},
+	}))
+
+	requireSuccess(t, result)
+	calls := f.callList()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %#v", calls)
+	}
+	noteInput, _ := calls[0].Params["input"].(map[string]any)
+	if noteInput["title"] != "新笔记" || noteInput["description"] != "简介" {
+		t.Fatalf("note input = %#v", noteInput)
+	}
+	tags, _ := noteInput["tags"].([]any)
+	if len(tags) != 2 || tags[0] != "甲" {
+		t.Fatalf("tags = %#v", noteInput["tags"])
+	}
+	if _, ok := calls[0].Params["scope"]; ok {
+		t.Fatalf("params must not carry scope: %#v", calls[0].Params)
+	}
+	for _, fragment := range []string{"noteId：note-1", "dir：Notes/2026-09/note-1", "version=1700"} {
+		if !strings.Contains(result.Content, fragment) {
+			t.Fatalf("content %q missing %q", result.Content, fragment)
+		}
+	}
+}
+
+func TestExecuteWriteNoteSendsFacesAndExpectedVersion(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.tryReadManifest": {noteSavePayload("note-1", "Notes/2026-09/note-1", 1700)["manifest"]},
+		"hypercortex.notes.saveFaces":       {noteSavePayload("note-1", "Notes/2026-09/note-1", 1800)},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":          "write_note",
+		"dir":             "Notes/2026-09/note-1",
+		"noteId":          "note-1",
+		"title":           "标题",
+		"noteDescription": "简介",
+		"expectedVersion": float64(1700),
+		"faces": []any{
+			map[string]any{"faceId": "text", "kind": "markdown", "content": "正文"},
+		},
+	}))
+
+	requireSuccess(t, result)
+	calls := f.callList()
+	if len(calls) != 2 || calls[0].Method != "hypercortex.notes.tryReadManifest" || calls[1].Method != "hypercortex.notes.saveFaces" {
+		t.Fatalf("calls = %#v", calls)
+	}
+	params := calls[1].Params
+	if params["expectedVersion"] != float64(1700) {
+		t.Fatalf("expectedVersion = %#v", params["expectedVersion"])
+	}
+	noteInput, _ := params["input"].(map[string]any)
+	if noteInput["id"] != "note-1" || noteInput["packageDir"] != "Notes/2026-09/note-1" || noteInput["title"] != "标题" {
+		t.Fatalf("note input = %#v", noteInput)
+	}
+	faces, _ := noteInput["faces"].([]any)
+	if len(faces) != 1 {
+		t.Fatalf("faces = %#v", noteInput["faces"])
+	}
+	face, _ := faces[0].(map[string]any)
+	if face["kind"] != "markdown" || face["content"] != "正文" {
+		t.Fatalf("face = %#v", face)
+	}
+	if !strings.Contains(result.Content, "version=1800") {
+		t.Fatalf("content = %q", result.Content)
+	}
+}
+
+func TestExecuteWriteNoteRejectsUnknownFaceFields(t *testing.T) {
+	f := newFixture(t, nil)
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action": "write_note",
+		"dir":    "d",
+		"noteId": "n",
+		"title":  "t",
+		"faces": []any{
+			map[string]any{"kind": "markdown", "content": "x", "oops": 1},
+		},
+	}))
+
+	requireFailure(t, result, "unknown field")
+	if calls := f.callList(); len(calls) != 0 {
+		t.Fatalf("calls = %#v", calls)
+	}
+}
+
+func TestExecuteWriteNoteRejectsMissingNote(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.tryReadManifest": {nil},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action": "write_note",
+		"dir":    "Notes/2026-09/ghost",
+		"noteId": "ghost",
+		"title":  "标题",
+	}))
+
+	requireFailure(t, result, "笔记不存在")
+	if !strings.Contains(result.Content, "create_note") {
+		t.Fatalf("failure should point to create_note: %q", result.Content)
+	}
+	calls := f.callList()
+	if len(calls) != 1 || calls[0].Method != "hypercortex.notes.tryReadManifest" {
+		t.Fatalf("save must not be called: %#v", calls)
+	}
+}
+
+func TestExecuteWriteNoteRejectsOwnerMismatch(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.tryReadManifest": {noteSavePayload("owner-a", "Notes/2026-09/owner-a", 1700)["manifest"]},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action": "write_note",
+		"dir":    "Notes/2026-09/owner-a",
+		"noteId": "owner-b",
+		"title":  "标题",
+	}))
+
+	requireFailure(t, result, "归属不匹配")
+}
+
+func TestExecutePatchFaceKeepsRawText(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.patchFace": {noteSavePayload("note-1", "Notes/2026-09/note-1", 1900)},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":          "patch_face",
+		"dir":             "Notes/2026-09/note-1",
+		"faceId":          "text",
+		"oldString":       "  spaced old  ",
+		"newString":       "  spaced new  ",
+		"replaceAll":      true,
+		"expectedVersion": float64(1800),
+	}))
+
+	requireSuccess(t, result)
+	params := f.callList()[0].Params
+	if params["oldString"] != "  spaced old  " || params["newString"] != "  spaced new  " {
+		t.Fatalf("raw text not preserved: %#v", params)
+	}
+	if params["replaceAll"] != true || params["expectedVersion"] != float64(1800) {
+		t.Fatalf("params = %#v", params)
+	}
+}
+
+func TestExecutePatchFaceRequiresNewString(t *testing.T) {
+	f := newFixture(t, nil)
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":    "patch_face",
+		"dir":       "d",
+		"faceId":    "text",
+		"oldString": "old",
+	}))
+
+	requireFailure(t, result, "newString")
+}
+
+func TestExecuteSaveFaceOrderAndSettings(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.saveFaceOrder":    {noteSavePayload("note-1", "d", 2000)},
+		"hypercortex.notes.saveFaceSettings": {noteSavePayload("note-1", "d", 2100)},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	order := execute(t, f.input(map[string]any{
+		"action":          "save_face_order",
+		"dir":             "d",
+		"faceOrder":       []any{"html", "text"},
+		"expectedVersion": float64(1900),
+	}))
+	requireSuccess(t, order)
+	orderParams := f.callList()[0].Params
+	faceOrder, _ := orderParams["faceOrder"].([]any)
+	if len(faceOrder) != 2 || faceOrder[0] != "html" || orderParams["expectedVersion"] != float64(1900) {
+		t.Fatalf("order params = %#v", orderParams)
+	}
+
+	settings := execute(t, f.input(map[string]any{
+		"action":          "save_face_settings",
+		"dir":             "d",
+		"faceId":          "html",
+		"settings":        map[string]any{"fixedScale": nil, "displayMode": "natural"},
+		"expectedVersion": float64(2000),
+	}))
+	requireSuccess(t, settings)
+	settingsParams := f.callList()[1].Params
+	patch, _ := settingsParams["settings"].(map[string]any)
+	if _, ok := patch["fixedScale"]; !ok || patch["displayMode"] != "natural" {
+		t.Fatalf("settings = %#v", patch)
+	}
+}
+
+func TestExecuteSaveFaceOrderRequiresNonEmptyList(t *testing.T) {
+	f := newFixture(t, nil)
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":    "save_face_order",
+		"dir":       "d",
+		"faceOrder": []any{},
+	}))
+
+	requireFailure(t, result, "faceOrder")
+}
+
+func TestExecuteDeleteFaceModes(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.deleteFace": {noteSavePayload("note-1", "d", 2200)},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action": "delete_face",
+		"dir":    "d",
+		"faceId": "html",
+		"mode":   "trash",
+	}))
+	requireSuccess(t, result)
+	params := f.callList()[0].Params
+	if params["mode"] != "trash" || params["faceId"] != "html" {
+		t.Fatalf("params = %#v", params)
+	}
+	if _, ok := params["expectedVersion"]; ok {
+		t.Fatalf("delete_face must not send expectedVersion: %#v", params)
+	}
+
+	bad := execute(t, f.input(map[string]any{
+		"action": "delete_face",
+		"dir":    "d",
+		"faceId": "html",
+		"mode":   "weird",
+	}))
+	requireFailure(t, bad, "mode")
+}
+
+func TestExecutePublishVersion(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.versions.publish": {map[string]any{
+			"versionId":   "v_20260930_1",
+			"commitName":  "初稿",
+			"createdAtMs": 1700,
+			"title":       "标题",
+		}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":     "publish_version",
+		"dir":        "Notes/2026-09/note-1",
+		"commitName": "初稿",
+	}))
+
+	requireSuccess(t, result)
+	for _, fragment := range []string{"版本 id：v_20260930_1", "提交名：初稿"} {
+		if !strings.Contains(result.Content, fragment) {
+			t.Fatalf("content %q missing %q", result.Content, fragment)
+		}
+	}
+}
+
+func TestExecuteUpdateNoteMetadataPatchSemantics(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.updateMetadata": {map[string]any{
+			"version": 2300,
+			"changed": true,
+			"meta": map[string]any{
+				"id": "note-1", "title": "新标题", "description": "", "dir": "d", "createdAtMs": 1000, "updatedAtMs": 2300,
+			},
+		}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":          "update_note_metadata",
+		"dir":             "d",
+		"title":           "新标题",
+		"expectedVersion": float64(2200),
+	}))
+
+	requireSuccess(t, result)
+	params := f.callList()[0].Params
+	metadata, _ := params["metadata"].(map[string]any)
+	if len(metadata) != 1 || metadata["title"] != "新标题" {
+		t.Fatalf("metadata = %#v", metadata)
+	}
+	if params["expectedVersion"] != float64(2200) {
+		t.Fatalf("expectedVersion = %#v", params["expectedVersion"])
+	}
+
+	empty := execute(t, f.input(map[string]any{"action": "update_note_metadata", "dir": "d"}))
+	requireFailure(t, empty, "at least one")
+}
+
+func TestExecuteUpdateNoteMetadataAllowsClearingDescription(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.updateMetadata": {map[string]any{"version": 2400, "changed": true}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":          "update_note_metadata",
+		"dir":             "d",
+		"noteDescription": "",
+	}))
+
+	requireSuccess(t, result)
+	metadata, _ := f.callList()[0].Params["metadata"].(map[string]any)
+	value, ok := metadata["description"]
+	if !ok || value != "" {
+		t.Fatalf("metadata = %#v", metadata)
+	}
+}
+
+func TestExecuteUploadAssetsWaitsAndRendersMarkers(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.assets.upload.sync": {[]any{
+			map[string]any{"assetId": "abc123", "ext": "png", "kind": "image", "name": "图", "marker": "{{asset:abc123.png||320}}"},
+		}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action": "upload_assets",
+		"files": []any{
+			map[string]any{"path": `C:\tmp\图.png`, "displayName": "图"},
+		},
+	}))
+
+	requireSuccess(t, result)
+	for _, fragment := range []string{"assetId：abc123", "引用标记：{{asset:abc123.png||320}}"} {
+		if !strings.Contains(result.Content, fragment) {
+			t.Fatalf("content %q missing %q", result.Content, fragment)
+		}
+	}
+	files, _ := f.callList()[0].Params["files"].([]any)
+	if len(files) != 1 {
+		t.Fatalf("files = %#v", files)
+	}
+	entry, _ := files[0].(map[string]any)
+	if entry["path"] != `C:\tmp\图.png` || entry["displayName"] != "图" {
+		t.Fatalf("file entry = %#v", entry)
+	}
+}
+
+func TestExecuteUploadAssetsRejectsMissingPath(t *testing.T) {
+	f := newFixture(t, nil)
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action": "upload_assets",
+		"files":  []any{map[string]any{"displayName": "无路径"}},
+	}))
+
+	requireFailure(t, result, "path")
+}
+
+func TestExecuteUpdateAssetMetadata(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.assets.updateMetadata": {map[string]any{
+			"assetId": "abc", "ext": "png", "name": "abc.png", "displayName": "新名字", "tags": []any{"甲"}, "updatedAtMs": 1700,
+		}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":      "update_asset_metadata",
+		"assetId":     "abc",
+		"ext":         "png",
+		"displayName": "新名字",
+		"tags":        []any{"甲"},
+	}))
+
+	requireSuccess(t, result)
+	params := f.callList()[0].Params
+	metadata, _ := params["metadata"].(map[string]any)
+	if metadata["displayName"] != "新名字" || params["ext"] != "png" {
+		t.Fatalf("params = %#v", params)
+	}
+	if remark, ok := metadata["remark"]; !ok || remark != "" {
+		t.Fatalf("remark must be submitted as empty string: %#v", metadata)
+	}
+	if tags, ok := metadata["tags"]; !ok || tags == nil {
+		t.Fatalf("tags must be submitted (possibly empty): %#v", metadata)
+	}
+	if !strings.Contains(result.Content, "新名字") {
+		t.Fatalf("content = %q", result.Content)
+	}
+}
+
+func TestExecuteCreateFavoriteFolder(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.favorites.createFolder": {map[string]any{
+			"version": 3000, "folderId": "f_new", "parentId": "root",
+		}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":            "create_favorite_folder",
+		"title":             "新夹",
+		"folderDescription": "说明",
+		"expectedVersion":   float64(2900),
+	}))
+
+	requireSuccess(t, result)
+	params := f.callList()[0].Params
+	if params["title"] != "新夹" || params["description"] != "说明" || params["expectedVersion"] != float64(2900) {
+		t.Fatalf("params = %#v", params)
+	}
+	if _, ok := params["parentId"]; ok {
+		t.Fatalf("empty parent must not be sent: %#v", params)
+	}
+	if !strings.Contains(result.Content, "folderId=f_new") {
+		t.Fatalf("content = %q", result.Content)
+	}
+}
+
+func TestExecuteUpdateFavoriteFolder(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.favorites.updateFolder": {map[string]any{"version": 3100, "folderId": "f_1", "changed": false}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":   "update_favorite_folder",
+		"folderId": "f_1",
+		"title":    "改名",
+	}))
+
+	requireSuccess(t, result)
+	patch, _ := f.callList()[0].Params["patch"].(map[string]any)
+	if len(patch) != 1 || patch["title"] != "改名" {
+		t.Fatalf("patch = %#v", patch)
+	}
+	if !strings.Contains(result.Content, "changed=false") {
+		t.Fatalf("content = %q", result.Content)
+	}
+
+	empty := execute(t, f.input(map[string]any{"action": "update_favorite_folder", "folderId": "f_1"}))
+	requireFailure(t, empty, "at least one")
+}
+
+func TestExecuteAddRemoveMoveFavoriteItem(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.favorites.addItem":    {map[string]any{"version": 3200, "refId": "ref_1", "folderId": "f_1"}},
+		"hypercortex.favorites.removeItem": {map[string]any{"version": 3300, "folderId": "f_1"}},
+		"hypercortex.favorites.moveItem":   {map[string]any{"version": 3400, "refId": "ref_2", "fromFolderId": "f_1", "toFolderId": "f_2"}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	add := execute(t, f.input(map[string]any{
+		"action":   "add_favorite_item",
+		"folderId": "f_1",
+		"kind":     "note",
+		"targetId": "note-1",
+	}))
+	requireSuccess(t, add)
+	addParams := f.callList()[0].Params
+	if addParams["kind"] != "note" || addParams["targetId"] != "note-1" {
+		t.Fatalf("add params = %#v", addParams)
+	}
+
+	remove := execute(t, f.input(map[string]any{
+		"action":   "remove_favorite_item",
+		"folderId": "f_1",
+		"kind":     "asset",
+		"targetId": "abc.png",
+	}))
+	requireSuccess(t, remove)
+
+	move := execute(t, f.input(map[string]any{
+		"action":       "move_favorite_item",
+		"fromFolderId": "f_1",
+		"toFolderId":   "f_2",
+		"kind":         "folder",
+		"targetId":     "f_3",
+	}))
+	requireSuccess(t, move)
+	moveParams := f.callList()[2].Params
+	if moveParams["fromFolderId"] != "f_1" || moveParams["toFolderId"] != "f_2" {
+		t.Fatalf("move params = %#v", moveParams)
+	}
+
+	bad := execute(t, f.input(map[string]any{
+		"action":   "add_favorite_item",
+		"folderId": "f_1",
+		"kind":     "weird",
+		"targetId": "x",
+	}))
+	requireFailure(t, bad, "kind")
+}
+
+func TestExecuteWriterRejectsUnknownArguments(t *testing.T) {
+	f := newFixture(t, nil)
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{"action": "update_note_metadata", "dir": "d", "summary": "未知参数"}))
+
+	requireFailure(t, result, "unknown argument")
+	if calls := f.callList(); len(calls) != 0 {
+		t.Fatalf("calls = %#v", calls)
+	}
+}
+
+func TestExecuteAcceptsDescriptionConvention(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.updateMetadata": {map[string]any{"version": 2300, "changed": true}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":      "update_note_metadata",
+		"dir":         "d",
+		"title":       "新标题",
+		"description": "用户要求更新标题",
+	}))
+
+	requireSuccess(t, result)
+	if result.Metadata["description"] != "用户要求更新标题" {
+		t.Fatalf("metadata = %#v", result.Metadata)
+	}
+}
+
+func TestExecuteSaveFaceSettingsEchoesSavedSettings(t *testing.T) {
+	payload := noteSavePayload("note-1", "d", 2100)
+	payload["manifest"].(map[string]any)["faces"].(map[string]any)["html"] = map[string]any{
+		"id": "html", "kind": "html", "title": "HTML", "file": "html-view.html",
+		"settings": map[string]any{"displayMode": "natural", "fixedScale": 0.8},
+	}
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.saveFaceSettings": {payload},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":   "save_face_settings",
+		"dir":      "d",
+		"faceId":   "html",
+		"settings": map[string]any{"displayMode": "natural", "fixedScale": 0.8},
+	}))
+
+	requireSuccess(t, result)
+	for _, fragment := range []string{"当前设置：displayMode=natural，fixedScale=0.8", "settings=displayMode=natural"} {
+		if !strings.Contains(result.Content, fragment) {
+			t.Fatalf("content %q missing %q", result.Content, fragment)
+		}
+	}
+}
+
+func TestExecuteWriterFailureCarriesEnvelope(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.tryReadManifest": {noteSavePayload("note-1", "Notes/2026-09/note-1", 2)["manifest"]},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+	f.mu.Lock()
+	f.failures["hypercortex.notes.saveFaces"] = "笔记版本不匹配：期望版本 1，当前版本 2"
+	f.failureCodes["hypercortex.notes.saveFaces"] = "VERSION_CONFLICT"
+	f.mu.Unlock()
+
+	result := execute(t, f.input(map[string]any{
+		"action": "write_note",
+		"dir":    "Notes/2026-09/note-1",
+		"noteId": "note-1",
+		"title":  "标题",
+	}))
+
+	requireFailure(t, result, "版本不匹配")
+	for _, fragment := range []string{"[hyp]", "action=write_note", "repo=notes", "dir=Notes/2026-09/note-1", "code=VERSION_CONFLICT"} {
+		if !strings.Contains(result.Content, fragment) {
+			t.Fatalf("content %q missing %q", result.Content, fragment)
+		}
+	}
+}
+
+func TestExecuteSurfacesBackendErrors(t *testing.T) {
+	f := newFixture(t, nil)
+	f.setRepos(twoReposJSON(f.server.URL))
+	f.mu.Lock()
+	f.failures["hypercortex.notes.create"] = "笔记版本不匹配：期望版本 1，当前版本 2"
+	f.mu.Unlock()
+
+	result := execute(t, f.input(map[string]any{"action": "create_note", "title": "t"}))
+
+	requireFailure(t, result, "版本不匹配")
+}
+
+func TestAllActionsCountMatchesMergedReaderAndWriter(t *testing.T) {
+	actions := AllActions()
+	if len(actions) != 26 {
+		t.Fatalf("expected 26 merged actions (10 read + 16 write), got %d: %v", len(actions), actions)
+	}
+}

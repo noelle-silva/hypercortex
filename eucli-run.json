@@ -10,6 +10,8 @@
       }
     },
     "test": "pnpm run test",
+    "cli-test": "go -C hyp-cli test ./...",
+    "cli-build": "go -C hyp-cli build -o hyp.exe ./cmd/hyp",
     "version-check": "node scripts/bump-app-version.mjs --check",
     "version-dry": "node scripts/bump-app-version.mjs --dry-run"
   }
