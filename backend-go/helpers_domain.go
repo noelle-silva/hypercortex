@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -30,7 +31,8 @@ func normalizeSearchWindow(limit int, offset int) (int, int) {
 	return limit, offset
 }
 
-// normalizeSearchFields 把提交的匹配维度收敛为集合；未知维度快速失败。
+// normalizeSearchFields 把提交的匹配维度收敛为集合；未知维度快速失败并列出可用维度，
+// 错误码 UNKNOWN_SEARCH_FIELD 供调用方程序化区分。
 func normalizeSearchFields(fields []string, allowed map[string]bool) (map[string]bool, error) {
 	set := map[string]bool{}
 	for _, field := range fields {
@@ -39,11 +41,21 @@ func normalizeSearchFields(fields []string, allowed map[string]bool) (map[string
 			continue
 		}
 		if !allowed[field] {
-			return nil, fmt.Errorf("未知的搜索维度：%s", field)
+			return nil, coded(codeUnknownSearchField, "未知的搜索维度：%s（可用维度：%s）", field, strings.Join(sortedSetKeys(allowed), "、"))
 		}
 		set[field] = true
 	}
 	return set, nil
+}
+
+// sortedSetKeys 返回集合键的有序清单，用于错误信息里稳定列出可用项。
+func sortedSetKeys(set map[string]bool) []string {
+	keys := make([]string, 0, len(set))
+	for key := range set {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func asString(value any) string {

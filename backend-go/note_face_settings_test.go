@@ -75,11 +75,15 @@ func TestSaveNoteFaceSettingsPatchSemantics(t *testing.T) {
 	assertFaceSettingsRejected(t, svc, packageDir, "html",
 		map[string]any{"displayMode": map[string]any{"a": 1}}, codeInvalidFaceSetting, "displayMode", "字符串", "对象")
 	assertFaceSettingsRejected(t, svc, packageDir, "html",
-		map[string]any{"displayMode": "bogus"}, codeInvalidFaceSetting, "displayMode", "bogus", "可选值")
+		map[string]any{"displayMode": 1}, codeInvalidFaceSetting, "displayMode", "字符串", "数值")
+	// 非法枚举：列出全部合法选项，调用方无需再查声明即可修正。
 	assertFaceSettingsRejected(t, svc, packageDir, "html",
-		map[string]any{"fixedScale": 5}, codeInvalidFaceSetting, "fixedScale", "5", "0.25", "2")
+		map[string]any{"displayMode": "bogus"}, codeInvalidFaceSetting, "displayMode", "bogus", "可选值", "natural", "fit-window", "fixed-fit")
+	// 数值越界：上限与下限两侧都清晰给出允许范围与收到值。
 	assertFaceSettingsRejected(t, svc, packageDir, "html",
-		map[string]any{"fixedScale": 0.1}, codeInvalidFaceSetting, "fixedScale", "0.1", "0.25", "2")
+		map[string]any{"fixedScale": 5}, codeInvalidFaceSetting, "fixedScale", "5", "超出允许范围", "0.25", "2")
+	assertFaceSettingsRejected(t, svc, packageDir, "html",
+		map[string]any{"fixedScale": 0.1}, codeInvalidFaceSetting, "fixedScale", "0.1", "超出允许范围", "0.25", "2")
 	valid, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"displayMode": "natural"}), nil)
 	if err != nil {
 		t.Fatalf("save displayMode failed: %v", err)
@@ -130,9 +134,11 @@ func TestSaveNoteFaceSettingsRejectsUnknownKeysOnPlainFace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 任意非空补丁：拒绝并说明该面不支持任何设置项。
+	// 任意非空补丁：拒绝并说明该面不支持任何设置项，绝不静默持久化未知键。
 	assertFaceSettingsRejected(t, svc, packageDir, "text",
 		map[string]any{"whatever": "x"}, codeUnknownFaceSetting, "whatever", "markdown", "未声明任何设置项")
+	assertFaceSettingsRejected(t, svc, packageDir, "text",
+		map[string]any{"utterlyBogusKey": "value"}, codeUnknownFaceSetting, "utterlyBogusKey", "未声明任何设置项")
 
 	after, err := svc.loadNoteManifest(testRepoID(t, svc), packageDir)
 	if err != nil {

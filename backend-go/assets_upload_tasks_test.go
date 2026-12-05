@@ -370,6 +370,74 @@ func TestAssetUploadDedupePreservesExplicitDisplayName(t *testing.T) {
 	}
 }
 
+// 去重上传的展示名一致性：上传返回的 name、持久化档案的 displayName、附件搜索与
+// 元数据更新看到的名字必须是同一个值，后续改名也不能被去重上传悄悄覆盖。
+func TestAssetUploadDedupeDisplayNameStaysConsistentWithSearch(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	scope := testRepoID(t, svc)
+	dir := t.TempDir()
+	source := filepath.Join(dir, "dup.txt")
+	content := []byte("dedupe display name consistency")
+	if err := os.WriteFile(source, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 首次上传（未显式命名）：返回名与档案名一致。
+	first, err := svc.runAssetUploadPipeline(scope, []assetUploadFileInput{{Path: source}}, nil)
+	if err != nil {
+		t.Fatalf("first upload failed: %v", err)
+	}
+	entryOf := func() assetIndexEntry {
+		t.Helper()
+		idx, err := svc.ensureAssetIndex(scope)
+		if err != nil {
+			t.Fatalf("ensureAssetIndex failed: %v", err)
+		}
+		return idx.Assets[assetKey(first[0].AssetID, first[0].Ext)]
+	}
+	if got := entryOf().DisplayName; first[0].Name != got || got == "" {
+		t.Fatalf("first upload name = %q, persisted = %q; want consistent", first[0].Name, got)
+	}
+
+	// 内容去重 + 显式新名字：返回值、档案、搜索结果三处一致。
+	deduped, err := svc.runAssetUploadPipeline(scope, []assetUploadFileInput{{Path: source, DisplayName: "重复上传改名"}}, nil)
+	if err != nil {
+		t.Fatalf("dedupe upload failed: %v", err)
+	}
+	if len(deduped) != 1 || deduped[0].AssetID != first[0].AssetID {
+		t.Fatalf("dedupe result = %#v, want same asset", deduped)
+	}
+	if deduped[0].Name != "重复上传改名" {
+		t.Fatalf("dedupe ref name = %q, want 重复上传改名", deduped[0].Name)
+	}
+	if got := entryOf().DisplayName; got != "重复上传改名" {
+		t.Fatalf("persisted displayName = %q, want 重复上传改名", got)
+	}
+	page, err := svc.queryAssetSearch(assetSearchQuery{Scope: scope, Query: "重复上传改名", Fields: []string{"name"}})
+	if err != nil {
+		t.Fatalf("search assets failed: %v", err)
+	}
+	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].DisplayName != "重复上传改名" {
+		t.Fatalf("search items = %#v (total %d), want the renamed asset", page.Items, page.Total)
+	}
+	// 档案里只保留一份展示名：搜索结果回显的就是新名字（来源名仍作为检索文本保留）。
+	if got := entryOf().DisplayName; got != "重复上传改名" {
+		t.Fatalf("displayName drifted: %q", got)
+	}
+
+	// 去重后未显式命名：沿用当前档案名，返回名同步为档案名。
+	reused, err := svc.runAssetUploadPipeline(scope, []assetUploadFileInput{{Path: source}}, nil)
+	if err != nil {
+		t.Fatalf("reuse upload failed: %v", err)
+	}
+	if reused[0].Name != "重复上传改名" {
+		t.Fatalf("reuse ref name = %q, want persisted 重复上传改名", reused[0].Name)
+	}
+}
+
 func TestAssetUploadTaskFailureMarksUnfinishedFilesFailed(t *testing.T) {
 	task := newAssetUploadTaskStore().create("test-repo", []assetUploadTaskFile{
 		{ID: "file-1", Name: "bad.txt", Size: 10, Status: assetUploadFileStatusPending},

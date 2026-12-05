@@ -568,6 +568,131 @@ func TestUploadAssetsSyncReturnsResourcesAndSkipsTaskRecords(t *testing.T) {
 	}
 }
 
+// 乐观锁闭环：用首次写入返回的 updatedAtMs 再次写入成功，而用上一次（旧）版本写入
+// 必须被 VERSION_CONFLICT 拒绝，错误同时回报期望版本与当前版本。
+// 这覆盖「同毫秒连续写入」场景：版本标记必须严格递增，旧版本不能继续通过校验。
+func TestFavoriteOptimisticLockRejectsPreviousVersion(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	scope := testRepoID(t, svc)
+
+	created, err := svc.createFavoriteFolder(scope, "", "锁夹", "", "", nil)
+	if err != nil {
+		t.Fatalf("create folder failed: %v", err)
+	}
+	folderID := created.(map[string]any)["folderId"].(string)
+	firstVersion := created.(map[string]any)["version"].(float64)
+
+	// 用当前 updatedAtMs 写入：成功。
+	second, err := svc.updateFavoriteFolder(scope, folderID, json.RawMessage(`{"title":"第一次改名"}`), versionPtr(firstVersion))
+	if err != nil {
+		t.Fatalf("write with current updatedAtMs failed: %v", err)
+	}
+	secondVersion := second.(map[string]any)["version"].(float64)
+	if secondVersion == firstVersion {
+		t.Fatalf("version not advanced: %v", secondVersion)
+	}
+
+	// 用旧 updatedAtMs 再写：必须 VERSION_CONFLICT，且回报期望值与当前值。
+	_, err = svc.updateFavoriteFolder(scope, folderID, json.RawMessage(`{"title":"越权改名"}`), versionPtr(firstVersion))
+	if err == nil {
+		t.Fatal("stale updatedAtMs must be rejected")
+	}
+	if code := errorCodeOf(err); code != codeVersionConflict {
+		t.Fatalf("stale write code = %q, want %q (err: %v)", code, codeVersionConflict, err)
+	}
+	for _, fragment := range []string{formatSettingNumber(firstVersion), formatSettingNumber(secondVersion), "版本不匹配"} {
+		if !strings.Contains(err.Error(), fragment) {
+			t.Fatalf("version conflict message missing %q: %v", fragment, err)
+		}
+	}
+	doc, _, err := svc.tryLoadFavorites(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Folders[folderID].Title != "第一次改名" {
+		t.Fatalf("stale write mutated folder: %q", doc.Folders[folderID].Title)
+	}
+	if doc.UpdatedAtMs != secondVersion {
+		t.Fatalf("document version = %v, want %v", doc.UpdatedAtMs, secondVersion)
+	}
+
+	// 连续写入的版本严格递增（同毫秒也不会重复）。
+	third, err := svc.updateFavoriteFolder(scope, folderID, json.RawMessage(`{"title":"第二次改名"}`), versionPtr(secondVersion))
+	if err != nil {
+		t.Fatalf("second sequential write failed: %v", err)
+	}
+	if third.(map[string]any)["version"].(float64) <= secondVersion {
+		t.Fatalf("sequential writes must strictly advance version: %v -> %v", secondVersion, third.(map[string]any)["version"])
+	}
+}
+
+// 附件条目的移出与挪夹同样接受裸 hash：与放入、元数据更新共用同一解析器，
+// 条目身份始终是规范索引键（<hash>.<ext>）。
+func TestFavoriteRemoveAndMoveAssetAcceptsBareHash(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	scope := testRepoID(t, svc)
+	assetID := "barehashmove"
+	relPath := assetPathForTest(t, svc, assetID, "png")
+	if err := svc.saveAssetIndex(scope, assetIndex{Version: assetIndexVersion, Assets: map[string]assetIndexEntry{
+		assetKey(assetID, "png"): newAssetMetadata(assetIndexEntry{AssetID: assetID, Ext: "png", Path: relPath, Kind: "image", Size: 4}),
+	}}); err != nil {
+		t.Fatalf("save asset index failed: %v", err)
+	}
+
+	created, err := svc.createFavoriteFolder(scope, "", "目标夹", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetFolder := created.(map[string]any)["folderId"].(string)
+
+	// 放入（裸 hash）→ 挪夹（裸 hash）→ 目标夹里能按规范键找到同一条目。
+	if _, err := svc.addFavoriteItem(scope, "root", "asset", assetID, nil); err != nil {
+		t.Fatalf("add asset by bare hash failed: %v", err)
+	}
+	if _, err := svc.moveFavoriteItem(scope, "root", targetFolder, "asset", assetID, nil); err != nil {
+		t.Fatalf("move asset by bare hash failed: %v", err)
+	}
+	doc, _, err := svc.tryLoadFavorites(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range doc.RefsByFolderID["root"] {
+		if ref.Kind == "asset" {
+			t.Fatalf("source folder still holds asset ref: %#v", ref)
+		}
+	}
+	moved := doc.RefsByFolderID[targetFolder]
+	if len(moved) != 1 || moved[0].Kind != "asset" || moved[0].TargetID != assetKey(assetID, "png") {
+		t.Fatalf("moved refs = %#v, want canonical asset key", moved)
+	}
+
+	// 移出（裸 hash）：规范键条目被摘除。
+	if _, err := svc.removeFavoriteItem(scope, targetFolder, "asset", assetID, nil); err != nil {
+		t.Fatalf("remove asset by bare hash failed: %v", err)
+	}
+	doc, _, err = svc.tryLoadFavorites(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.RefsByFolderID[targetFolder]) != 0 {
+		t.Fatalf("refs after remove = %#v", doc.RefsByFolderID[targetFolder])
+	}
+
+	// 不存在的裸 hash：移出与挪夹都给出 ASSET_NOT_FOUND，而不是泛化错误。
+	if _, err := svc.removeFavoriteItem(scope, targetFolder, "asset", "missinghash", nil); err == nil || errorCodeOf(err) != codeAssetNotFound {
+		t.Fatalf("remove missing bare hash err = %v, want %q", err, codeAssetNotFound)
+	}
+	if _, err := svc.moveFavoriteItem(scope, targetFolder, "root", "asset", "missinghash", nil); err == nil || errorCodeOf(err) != codeAssetNotFound {
+		t.Fatalf("move missing bare hash err = %v, want %q", err, codeAssetNotFound)
+	}
+}
+
 // 收藏夹语义入口对非法类型与缺失目标的组合快速失败，且不产生落盘副作用。
 func TestFavoriteOpsLeaveNoSideEffectsOnFailure(t *testing.T) {
 	svc := newTestService(t)
