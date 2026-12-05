@@ -797,7 +797,10 @@ func printNoteSearchHelp(w io.Writer) {
 参数:
   --query, -q <TEXT>         关键词；也可作为唯一位置参数传入。省略时按更新时间倒序列出全部笔记
   --fields <f1,f2>           匹配维度，可重复或逗号分隔；可选 title/description/tags/content；缺省匹配全部维度
-  --face-kinds <k1,k2>       限定 content 匹配的面类型，可重复或逗号分隔；缺省为全部可搜面
+  --face-kinds <k1,k2>       面类型过滤，可重复或逗号分隔（半角 , 或全角 、 / ，）：
+                             带关键词时，限定 content 匹配的面类型；
+                             不带关键词（列表模式）时，只列出含有该类型面的笔记。
+                             缺省为全部面；非法面类型报 UNKNOWN_FACE_KIND
   --folder-id <ID>           只在指定收藏夹（含嵌套子收藏夹）的笔记中搜索
   --updated-from-ms <MS>     更新时间下限（毫秒时间戳，含）
   --updated-to-ms <MS>       更新时间上限（毫秒时间戳，含）
@@ -813,6 +816,7 @@ func printNoteSearchHelp(w io.Writer) {
 输出:
   正文列出命中笔记；[hyp] 信息条含 count/total/nextOffset。
   --json 时 metadata.data 内含 {items, kinds, total, limit, offset, nextOffset}，可直接程序化消费。
+  0 条命中是正常成功（exit 0、count=0），不是错误；可按需转向其它关键词或放宽过滤条件。
 `)
 }
 
@@ -832,6 +836,10 @@ func printNoteReadHelp(w io.Writer) {
   --limit <N>        本次最多返回的行数，正整数；缺省不限。单位：行
   --raw              纯文本模式只输出纯净正文行（不含笔记 / 面装饰标题行），便于直接管道拼接；
                      与 --json 同时使用时仍输出结构化 JSON
+
+乐观锁版本:
+  data.version 与 data.updatedAtMs 是同一个版本令牌（笔记最后更新时间，毫秒时间戳），
+  两者都可直接作为写命令的 --expected-version。
 
 输出:
   正文含笔记头部与各面段落（空面显式渲染「（空）」）；[hyp] 信息条含 faces/lines/totalLines/nextOffset。
@@ -997,7 +1005,8 @@ func printNoteAppendHelp(w io.Writer) {
 
 参数:
   --dir <DIR>               笔记目录；--note-id <ID> 可替代，经搜索索引解析目录
-  --face-id <ID>            目标面标识；缺省 text
+  --face-id <ID>            目标面标识；省略时自动选择：单面笔记取该唯一面，
+                            多面笔记回退 text
   --content <TEXT>          追加内容（不会自动补换行，工具会在原内容与追加内容之间补一个换行）
   --content-file <PATH|->   从文件读取追加内容（"-" 从 stdin）；与 --content 互斥
   --expected-version <V>    乐观锁版本（正整数）

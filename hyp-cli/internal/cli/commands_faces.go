@@ -305,11 +305,15 @@ func printFaceOrderHelp(w io.Writer) {
 
 参数:
   --dir <DIR>               笔记目录；--note-id <ID> 可替代，经搜索索引解析目录
-  --face-order <id1,id2>    新面顺序，可重复或逗号分隔，至少一个；未列出的面自动补齐到末尾
+  --face-order <id1,id2>    新面顺序，至少一个；未列出的面自动补齐到末尾。
+                            多个面可用半角逗号（,）或中文全角顿号（、）/ 全角逗号（，）分隔，
+                            也可重复传 --face-order 逐个给出
   --expected-version <V>    乐观锁版本（正整数）
 
 示例:
   hyp face order --dir Notes/2026-12/n1 --face-order html,text
+  hyp face order --dir Notes/2026-12/n1 --face-order 'html、text'
+  hyp face order --dir Notes/2026-12/n1 --face-order html --face-order text
 `)
 }
 

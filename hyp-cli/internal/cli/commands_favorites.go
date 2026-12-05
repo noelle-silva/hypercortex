@@ -226,14 +226,16 @@ func printFavoritesHelp(w io.Writer) {
   hyp fav remove --folder-id <ID> --kind note|asset|folder --target-id <TID> [--expected-version V]
   hyp fav move --from-folder-id <FROM> --to-folder-id <TO> --kind note|asset|folder --target-id <TID> [--expected-version V]
 
-版本字段与乐观锁:
-  fav 写操作返回与 fav list 里的 data.version 是「收藏夹数据结构格式版本」（固定为 1，
-  与数据内容无关）；--expected-version 要填的是 updatedAtMs（毫秒时间戳），
-  从 fav list 或上一次写操作结果中读取，而不是 data.version。
+版本字段与乐观锁（务必区分树的版本与单个文件夹的版本）:
+  fav 写操作的 --expected-version 必须填【顶层 data.updatedAtMs】——整棵收藏夹树的
+  版本（毫秒时间戳），来自 fav list --json 或上一次写操作的结果。
+  - 不是 data.version：那是收藏夹数据结构格式版本，固定为 1，与内容无关；
+  - 也不是 data.folders[].updatedAtMs：那是单个文件夹自身的修改时间，不能用于乐观锁，
+    传它通常直接导致 VERSION_CONFLICT。
 
-  读-改-写示例:
-    hyp fav list -r notes --json          # 读取 data.updatedAtMs
-    hyp fav create-folder --title 设计 --expected-version <updatedAtMs> -r notes
+  读-改-写示例（先读树的版本，再写入）:
+    hyp fav list -r notes --json                                  # 取顶层 data.updatedAtMs
+    hyp fav create-folder -r notes --title 设计 --expected-version <data.updatedAtMs>
 
 子命令帮助:
   hyp fav list --help            树形层级、缩进规则与结构化数据
@@ -275,15 +277,17 @@ func printFavCreateFolderHelp(w io.Writer) {
   --title <T>               必填，收藏夹标题
   --folder-description <D>  可选，收藏夹说明
   --folder-id <PARENT>      可选，上级收藏夹 id；缺省在根收藏夹下新建
-  --expected-version <V>    可选，乐观锁版本：填 fav list / 上一次写操作结果中的
-                            updatedAtMs（毫秒时间戳，正整数），不是 data.version（格式版本，固定 1）
+  --expected-version <V>    可选，乐观锁版本：必须填【顶层 data.updatedAtMs】（整棵收藏夹树
+                            的版本，毫秒时间戳，正整数），取自 fav list --json 或上一次写操作结果；
+                            不是 data.version（格式版本，固定 1），
+                            也不是 data.folders[].updatedAtMs（单个文件夹的修改时间）
 
 输出:
   正文与 metadata 给出新收藏夹的 folderId、parentId 与写入后的版本（updatedAtMs）。
 
 读-改-写示例:
-  hyp fav list --json                          # 读取 data.updatedAtMs
-  hyp fav create-folder --title 设计资料 --expected-version <updatedAtMs> --repo notes
+  hyp fav list --json                          # 取顶层 data.updatedAtMs（不是 folders[].updatedAtMs）
+  hyp fav create-folder --title 设计资料 --expected-version <data.updatedAtMs> --repo notes
 `)
 }
 
@@ -297,16 +301,17 @@ func printFavUpdateFolderHelp(w io.Writer) {
   --folder-id <ID>          必填，收藏夹 id
   --title <T>               可选，新标题（非空）
   --folder-description <D>  可选，新说明；显式传空串表示清空
-  --expected-version <V>    可选，乐观锁版本：填 fav list / 上一次写操作结果中的 updatedAtMs
-                            （毫秒时间戳，正整数），不是 data.version（格式版本，固定 1）
+  --expected-version <V>    可选，乐观锁版本：必须填【顶层 data.updatedAtMs】（整棵收藏夹树
+                            的版本，毫秒时间戳，正整数），不是 data.version（格式版本，固定 1），
+                            也不是 data.folders[].updatedAtMs（单个文件夹的修改时间）
 
 说明:
   --title 与 --folder-description 至少要传一个，全部不传报参数错误。
   只提交传入的字段，未传入的字段保持不变。
 
 读-改-写示例:
-  hyp fav list --json                                  # 读取 data.updatedAtMs
-  hyp fav update-folder --folder-id f_1 --title 新名字 --expected-version <updatedAtMs> --repo notes
+  hyp fav list --json                                  # 取顶层 data.updatedAtMs（不是 folders[].updatedAtMs）
+  hyp fav update-folder --folder-id f_1 --title 新名字 --expected-version <data.updatedAtMs> --repo notes
 `)
 }
 
@@ -323,15 +328,19 @@ func printFavAddHelp(w io.Writer) {
                             note    笔记 id（如 note-1）
                             asset   附件完整编号（如 abc.png）或后端可解析的裸编号
                             folder  收藏夹 id
-  --expected-version <V>  可选，乐观锁版本：填 fav list / 上一次写操作结果中的 updatedAtMs
-                          （毫秒时间戳，正整数），不是 data.version（格式版本，固定 1）
+  --expected-version <V>  可选，乐观锁版本：必须填【顶层 data.updatedAtMs】（整棵收藏夹树
+                          的版本，毫秒时间戳，正整数），不是 data.version（格式版本，固定 1），
+                          也不是 data.folders[].updatedAtMs（单个文件夹的修改时间）
 
 输出:
   正文中的「收藏记录 id（refId）」只是收藏记录自身的标识，仅用于展示；
   remove / move 请继续使用 --kind 与 --target-id 寻址，不要使用 refId。
 
+读-改-写示例:
+  hyp fav list --json                             # 取顶层 data.updatedAtMs
+  hyp fav add --folder-id f_1 --kind note --target-id note-1 --expected-version <data.updatedAtMs> --repo notes
+
 示例:
-  hyp fav add --folder-id f_1 --kind note --target-id note-1 --repo notes
   hyp fav add --folder-id f_1 --kind asset --target-id abc.png --repo notes
 `)
 }
@@ -347,11 +356,16 @@ func printFavRemoveHelp(w io.Writer) {
   --kind <K>              必填，条目类型；合法值：note、asset、folder
   --target-id <TID>       必填，被移出对象的标识（笔记 id / 附件编号 / 收藏夹 id）；
                           请勿使用 add 输出中的 refId
-  --expected-version <V>  可选，乐观锁版本：填 fav list / 上一次写操作结果中的 updatedAtMs
-                          （毫秒时间戳，正整数），不是 data.version（格式版本，固定 1）
+  --expected-version <V>  可选，乐观锁版本：必须填【顶层 data.updatedAtMs】（整棵收藏夹树
+                          的版本，毫秒时间戳，正整数），不是 data.version（格式版本，固定 1），
+                          也不是 data.folders[].updatedAtMs（单个文件夹的修改时间）
+
+读-改-写示例:
+  hyp fav list --json                             # 取顶层 data.updatedAtMs
+  hyp fav remove --folder-id f_1 --kind note --target-id note-1 --expected-version <data.updatedAtMs> --repo notes
 
 示例:
-  hyp fav remove --folder-id f_1 --kind note --target-id note-1 --repo notes
+  hyp fav remove --folder-id f_1 --kind asset --target-id abc.png --repo notes
 `)
 }
 
@@ -366,10 +380,15 @@ func printFavMoveHelp(w io.Writer) {
   --to-folder-id <TO>     必填，目标收藏夹 id（不能与来源相同）
   --kind <K>              必填，条目类型；合法值：note、asset、folder
   --target-id <TID>       必填，被移动对象的标识；请勿使用 add 输出中的 refId
-  --expected-version <V>  可选，乐观锁版本：填 fav list / 上一次写操作结果中的 updatedAtMs
-                          （毫秒时间戳，正整数），不是 data.version（格式版本，固定 1）
+  --expected-version <V>  可选，乐观锁版本：必须填【顶层 data.updatedAtMs】（整棵收藏夹树
+                          的版本，毫秒时间戳，正整数），不是 data.version（格式版本，固定 1），
+                          也不是 data.folders[].updatedAtMs（单个文件夹的修改时间）
+
+读-改-写示例:
+  hyp fav list --json                             # 取顶层 data.updatedAtMs
+  hyp fav move --from-folder-id f_1 --to-folder-id f_2 --kind note --target-id note-1 --expected-version <data.updatedAtMs> --repo notes
 
 示例:
-  hyp fav move --from-folder-id f_1 --to-folder-id f_2 --kind note --target-id note-1 --repo notes
+  hyp fav move --from-folder-id f_1 --to-folder-id f_2 --kind asset --target-id a.png --repo notes
 `)
 }
