@@ -530,6 +530,43 @@ func TestFaceOrderAndSettingsRespectExpectedVersion(t *testing.T) {
 	}
 }
 
+// 同步上传的 reused 可观测性：首次上传 reused=false；同内容重复上传 reused=true，
+// 且返回的仍是同一条附件档案（内容去重命中）。
+func TestUploadAssetsSyncReportsReusedFlag(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	scope := testRepoID(t, svc)
+	source := filepath.Join(t.TempDir(), "dup.txt")
+	if err := os.WriteFile(source, []byte("duplicate upload body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal([]assetUploadFileInput{{Path: source}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := svc.uploadAssetsSync(scope, raw)
+	if err != nil {
+		t.Fatalf("first upload failed: %v", err)
+	}
+	if len(first) != 1 || first[0].Reused {
+		t.Fatalf("first upload = %#v, want reused=false", first)
+	}
+
+	duplicate, err := svc.uploadAssetsSync(scope, raw)
+	if err != nil {
+		t.Fatalf("duplicate upload failed: %v", err)
+	}
+	if len(duplicate) != 1 || !duplicate[0].Reused {
+		t.Fatalf("duplicate upload = %#v, want reused=true", duplicate)
+	}
+	if duplicate[0].AssetID != first[0].AssetID || duplicate[0].Ext != first[0].Ext {
+		t.Fatalf("dedup must reuse existing asset: first=%#v duplicate=%#v", first[0], duplicate[0])
+	}
+}
+
 // 附件同步上传：一次调用等待传完，返回附件编号与引用标记，不产生任务记录。
 func TestUploadAssetsSyncReturnsResourcesAndSkipsTaskRecords(t *testing.T) {
 	svc := newTestService(t)
@@ -690,6 +727,68 @@ func TestFavoriteRemoveAndMoveAssetAcceptsBareHash(t *testing.T) {
 	}
 	if _, err := svc.moveFavoriteItem(scope, targetFolder, "root", "asset", "missinghash", nil); err == nil || errorCodeOf(err) != codeAssetNotFound {
 		t.Fatalf("move missing bare hash err = %v, want %q", err, codeAssetNotFound)
+	}
+}
+
+// 附件裸 hash 的放入 / 移出 / 挪夹响应回传 resolvedTargetId：
+// 它是归一后的规范索引键（<hash>.<ext>），与实际入库的条目身份一致；
+// 非附件条目原样回传提交值，行为完全向后兼容。
+func TestFavoriteAssetWritesEchoResolvedTargetID(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	scope := testRepoID(t, svc)
+	assetID := "resolvedtarget"
+	relPath := assetPathForTest(t, svc, assetID, "png")
+	if err := svc.saveAssetIndex(scope, assetIndex{Version: assetIndexVersion, Assets: map[string]assetIndexEntry{
+		assetKey(assetID, "png"): newAssetMetadata(assetIndexEntry{AssetID: assetID, Ext: "png", Path: relPath, Kind: "image", Size: 4}),
+	}}); err != nil {
+		t.Fatalf("save asset index failed: %v", err)
+	}
+	created, err := svc.createFavoriteFolder(scope, "", "目标夹", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetFolder := created.(map[string]any)["folderId"].(string)
+	canonical := assetKey(assetID, "png")
+
+	added, err := svc.addFavoriteItem(scope, "root", "asset", assetID, nil)
+	if err != nil {
+		t.Fatalf("add asset by bare hash failed: %v", err)
+	}
+	if resolved := added.(map[string]any)["resolvedTargetId"]; resolved != canonical {
+		t.Fatalf("add resolvedTargetId = %#v, want %q", resolved, canonical)
+	}
+
+	moved, err := svc.moveFavoriteItem(scope, "root", targetFolder, "asset", assetID, nil)
+	if err != nil {
+		t.Fatalf("move asset by bare hash failed: %v", err)
+	}
+	if resolved := moved.(map[string]any)["resolvedTargetId"]; resolved != canonical {
+		t.Fatalf("move resolvedTargetId = %#v, want %q", resolved, canonical)
+	}
+
+	removed, err := svc.removeFavoriteItem(scope, targetFolder, "asset", assetID, nil)
+	if err != nil {
+		t.Fatalf("remove asset by bare hash failed: %v", err)
+	}
+	if resolved := removed.(map[string]any)["resolvedTargetId"]; resolved != canonical {
+		t.Fatalf("remove resolvedTargetId = %#v, want %q", resolved, canonical)
+	}
+
+	// 非附件条目：resolvedTargetId 就是提交值本身（note / folder 不做归一）。
+	noteCreated, err := svc.createNote(scope, mustJSONRaw(t, map[string]any{"title": "笔记"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteID := noteCreated.(map[string]any)["meta"].(noteMeta).ID
+	noteAdded, err := svc.addFavoriteItem(scope, "root", "note", noteID, nil)
+	if err != nil {
+		t.Fatalf("add note failed: %v", err)
+	}
+	if resolved := noteAdded.(map[string]any)["resolvedTargetId"]; resolved != noteID {
+		t.Fatalf("note resolvedTargetId = %#v, want %q", resolved, noteID)
 	}
 }
 

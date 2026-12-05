@@ -845,6 +845,7 @@ func printNoteReadHelp(w io.Writer) {
   正文含笔记头部与各面段落（空面显式渲染「（空）」）；[hyp] 信息条含 faces/lines/totalLines/nextOffset。
   metadata 始终包含 totalLines 与结构化 faces 清单：
     [{faceId, kind, title, empty, settings, startLine, endLine}]
+    （1 基闭区间；空面 empty=true 时固定为 startLine=0, endLine=0，不占正文行）
   本次返回全是空白行时 metadata.blankOnly=true；offset 超出范围时正文明确写出总行数。
   metadata.data 含纯净正文 rawContent 与完整结构化对象。
   成功响应中的 nextOffset 严格大于 offset；预算连头部都装不下时报 OUTPUT_BUDGET_TOO_SMALL（附建议最小预算）。

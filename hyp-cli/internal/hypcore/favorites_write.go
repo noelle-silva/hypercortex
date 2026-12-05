@@ -137,17 +137,21 @@ func runAddFavoriteItem(ctx context.Context, input ExecutionInput) ExecutionOutp
 	if err != nil {
 		return s.fail("decode add favorite item result", err, nil)
 	}
+	resolvedTargetID := favoriteResolvedTargetID(result, kind, targetID)
 	facts := []resultFact{
 		textFact("folderId", result.FolderID),
 		textFact("kind", kind),
-		textFact("targetId", targetID),
+		textFact("targetId", resolvedTargetID),
 		numberFact("version", result.Version),
 	}
-	metadata := map[string]any{"folderId": result.FolderID, "kind": kind, "targetId": targetID, "version": int64(result.Version)}
+	metadata := map[string]any{"folderId": result.FolderID, "kind": kind, "targetId": resolvedTargetID, "version": int64(result.Version)}
+	if kind == "asset" {
+		metadata["resolvedTargetId"] = resolvedTargetID
+	}
 	if result.RefID != "" {
 		metadata["refId"] = result.RefID
 	}
-	return s.succeed(ActionAddFavoriteItem, renderFavoriteItemWrite("放入收藏夹", result, kind, targetID), facts, metadata)
+	return s.succeed(ActionAddFavoriteItem, renderFavoriteItemWrite("放入收藏夹", result, kind, targetID, resolvedTargetID), facts, metadata)
 }
 
 // runRemoveFavoriteItem 移出：把条目从收藏夹中摘除（不动被收藏的对象本身）。
@@ -183,14 +187,18 @@ func runRemoveFavoriteItem(ctx context.Context, input ExecutionInput) ExecutionO
 	if err != nil {
 		return s.fail("decode remove favorite item result", err, nil)
 	}
+	resolvedTargetID := favoriteResolvedTargetID(result, kind, targetID)
 	facts := []resultFact{
 		textFact("folderId", result.FolderID),
 		textFact("kind", kind),
-		textFact("targetId", targetID),
+		textFact("targetId", resolvedTargetID),
 		numberFact("version", result.Version),
 	}
-	metadata := map[string]any{"folderId": result.FolderID, "kind": kind, "targetId": targetID, "version": int64(result.Version)}
-	return s.succeed(ActionRemoveFavoriteItem, renderFavoriteItemWrite("移出收藏夹", result, kind, targetID), facts, metadata)
+	metadata := map[string]any{"folderId": result.FolderID, "kind": kind, "targetId": resolvedTargetID, "version": int64(result.Version)}
+	if kind == "asset" {
+		metadata["resolvedTargetId"] = resolvedTargetID
+	}
+	return s.succeed(ActionRemoveFavoriteItem, renderFavoriteItemWrite("移出收藏夹", result, kind, targetID, resolvedTargetID), facts, metadata)
 }
 
 // runMoveFavoriteItem 挪夹：把条目从一个收藏夹移到另一个收藏夹。
@@ -230,18 +238,22 @@ func runMoveFavoriteItem(ctx context.Context, input ExecutionInput) ExecutionOut
 	if err != nil {
 		return s.fail("decode move favorite item result", err, nil)
 	}
+	resolvedTargetID := favoriteResolvedTargetID(result, kind, targetID)
 	facts := []resultFact{
 		textFact("fromFolderId", result.FromFolderID),
 		textFact("toFolderId", result.ToFolderID),
 		textFact("kind", kind),
-		textFact("targetId", targetID),
+		textFact("targetId", resolvedTargetID),
 		numberFact("version", result.Version),
 	}
-	metadata := map[string]any{"fromFolderId": result.FromFolderID, "toFolderId": result.ToFolderID, "kind": kind, "targetId": targetID, "version": int64(result.Version)}
+	metadata := map[string]any{"fromFolderId": result.FromFolderID, "toFolderId": result.ToFolderID, "kind": kind, "targetId": resolvedTargetID, "version": int64(result.Version)}
+	if kind == "asset" {
+		metadata["resolvedTargetId"] = resolvedTargetID
+	}
 	if result.RefID != "" {
 		metadata["refId"] = result.RefID
 	}
-	return s.succeed(ActionMoveFavoriteItem, renderFavoriteMove(result, kind, targetID), facts, metadata)
+	return s.succeed(ActionMoveFavoriteItem, renderFavoriteMove(result, kind, targetID, resolvedTargetID), facts, metadata)
 }
 
 // favoriteExpectedVersionArg 读取乐观锁版本：显式传入时必须为正整数；
@@ -271,6 +283,18 @@ func favoriteItemKindArg(input ExecutionInput) (string, error) {
 	}
 }
 
+// favoriteResolvedTargetID 取后端归一后的收藏目标标识：
+// 附件裸 hash 由后端补全为 <hash>.<ext>，这里以它作为入库身份展示与回传；
+// 旧后端不返回该字段时回落到调用方提交值，保持完全向后兼容。
+func favoriteResolvedTargetID(result favoriteWriteResult, kind string, submitted string) string {
+	if kind == "asset" {
+		if resolved := strings.TrimSpace(result.ResolvedTargetID); resolved != "" {
+			return resolved
+		}
+	}
+	return submitted
+}
+
 func decodeFavoriteWriteResult(raw json.RawMessage) (favoriteWriteResult, error) {
 	result := favoriteWriteResult{}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -296,29 +320,40 @@ func renderFavoriteWrite(heading string, result favoriteWriteResult) string {
 	return builder.String()
 }
 
+// favoriteTargetLines 渲染条目目标：首行是实际入库的规范标识（与后端存储一致）；
+// 提交标识与规范标识不同（如附件裸 hash 被补全扩展名）时额外标注归一结果。
+func favoriteTargetLines(kind string, submittedTargetID string, resolvedTargetID string) string {
+	var builder strings.Builder
+	fmt.Fprintf(&builder, "- 条目：%s %s\n", kind, resolvedTargetID)
+	if resolvedTargetID != submittedTargetID {
+		fmt.Fprintf(&builder, "- 提交标识：%s（已归一为 %s，与入库身份一致）\n", submittedTargetID, resolvedTargetID)
+	}
+	return builder.String()
+}
+
 // renderFavoriteItemWrite 渲染条目放入 / 移出结果。
 // refId 只是收藏记录自身的标识：remove / move 必须以「类型 + 目标标识」寻址，
 // 绝不能拿它当 target-id 使用，因此在这里显式标注。
-func renderFavoriteItemWrite(heading string, result favoriteWriteResult, kind string, targetID string) string {
+func renderFavoriteItemWrite(heading string, result favoriteWriteResult, kind string, submittedTargetID string, resolvedTargetID string) string {
 	var builder strings.Builder
 	builder.WriteString("## " + heading + "\n\n")
 	fmt.Fprintf(&builder, "- 收藏夹：%s\n", result.FolderID)
-	fmt.Fprintf(&builder, "- 条目：%s %s\n", kind, targetID)
+	builder.WriteString(favoriteTargetLines(kind, submittedTargetID, resolvedTargetID))
 	if result.RefID != "" {
 		fmt.Fprintf(&builder, "- 收藏记录 id（refId，仅展示）：%s\n", result.RefID)
-		fmt.Fprintf(&builder, "  （remove / move 请用 --kind %s --target-id %s，不要使用 refId）\n", kind, targetID)
+		fmt.Fprintf(&builder, "  （remove / move 请用 --kind %s --target-id %s，不要使用 refId）\n", kind, resolvedTargetID)
 	}
 	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(result.Version)))
 	return builder.String()
 }
 
 // renderFavoriteMove 渲染条目挪夹结果。
-func renderFavoriteMove(result favoriteWriteResult, kind string, targetID string) string {
+func renderFavoriteMove(result favoriteWriteResult, kind string, submittedTargetID string, resolvedTargetID string) string {
 	var builder strings.Builder
 	builder.WriteString("## 移动收藏条目\n\n")
 	fmt.Fprintf(&builder, "- 来源收藏夹：%s\n", result.FromFolderID)
 	fmt.Fprintf(&builder, "- 目标收藏夹：%s\n", result.ToFolderID)
-	fmt.Fprintf(&builder, "- 条目：%s %s\n", kind, targetID)
+	builder.WriteString(favoriteTargetLines(kind, submittedTargetID, resolvedTargetID))
 	if result.RefID != "" {
 		fmt.Fprintf(&builder, "- 收藏记录 id（refId，仅展示）：%s\n", result.RefID)
 	}

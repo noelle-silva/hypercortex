@@ -190,6 +190,9 @@ type favoriteWriteResult struct {
 	FromFolderID string  `json:"fromFolderId"`
 	ToFolderID   string  `json:"toFolderId"`
 	Changed      *bool   `json:"changed"`
+	// ResolvedTargetID 是后端归一后的收藏目标标识（附件裸 hash 会补全为 <hash>.<ext>）；
+	// 旧后端不返回该字段时为空，调用方回落到提交值。
+	ResolvedTargetID string `json:"resolvedTargetId"`
 }
 
 type resourceRef struct {
@@ -199,6 +202,8 @@ type resourceRef struct {
 	Kind    string `json:"kind"`
 	Name    string `json:"name"`
 	Marker  string `json:"marker"`
+	// Reused 标记本次上传是否复用了仓库中已有的附件档案（内容去重命中）。
+	Reused bool `json:"reused"`
 }
 
 type assetItem struct {
