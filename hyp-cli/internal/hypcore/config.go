@@ -211,6 +211,32 @@ func NormalizeAccessEndpoint(value string) (string, error) {
 	return endpoint, nil
 }
 
+// ConfigCompleteness 是便携配置的完整度快照：
+// 访问地址已配置且至少注册一条仓库条目才算完整，缺失项逐个点名。
+type ConfigCompleteness struct {
+	Complete           bool     `json:"complete"`
+	Missing            []string `json:"missing"`
+	EndpointConfigured bool     `json:"endpointConfigured"`
+	RepoConfigured     bool     `json:"repoConfigured"`
+}
+
+// CheckCompleteness 评估便携配置是否完整可用（只读，不做归一校验）。
+func (cfg PortableConfig) CheckCompleteness() ConfigCompleteness {
+	state := ConfigCompleteness{
+		EndpointConfigured: strings.TrimSpace(cfg.Endpoint) != "",
+		RepoConfigured:     len(cfg.Repos) > 0,
+		Missing:            []string{},
+	}
+	if !state.EndpointConfigured {
+		state.Missing = append(state.Missing, "endpoint")
+	}
+	if !state.RepoConfigured {
+		state.Missing = append(state.Missing, "repos")
+	}
+	state.Complete = len(state.Missing) == 0
+	return state
+}
+
 // Resolve 解析动作选择的仓库：必须显式指定仓库条目 id，按 id 精确匹配；不设默认仓库兜底。
 func (cfg PortableConfig) Resolve(selector string) (RepoEntry, error) {
 	available := make([]string, 0, len(cfg.Repos))

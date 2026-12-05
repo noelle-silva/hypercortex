@@ -118,6 +118,38 @@ func TestResolveDataDirPrecedence(t *testing.T) {
 	}
 }
 
+func TestCheckCompleteness(t *testing.T) {
+	cases := []struct {
+		name     string
+		cfg      PortableConfig
+		complete bool
+		missing  []string
+	}{
+		{"full", PortableConfig{Endpoint: "http://127.0.0.1:1", Repos: []RepoEntry{{ID: "notes", Key: "k"}}}, true, nil},
+		{"no endpoint", PortableConfig{Repos: []RepoEntry{{ID: "notes", Key: "k"}}}, false, []string{"endpoint"}},
+		{"no repos", PortableConfig{Endpoint: "http://127.0.0.1:1"}, false, []string{"repos"}},
+		{"blank endpoint with spaces", PortableConfig{Endpoint: "   ", Repos: []RepoEntry{{ID: "notes", Key: "k"}}}, false, []string{"endpoint"}},
+		{"both missing", PortableConfig{}, false, []string{"endpoint", "repos"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.cfg.CheckCompleteness()
+			if got.Complete != tc.complete {
+				t.Fatalf("complete = %t, want %t", got.Complete, tc.complete)
+			}
+			if strings.Join(got.Missing, ",") != strings.Join(tc.missing, ",") {
+				t.Fatalf("missing = %#v, want %#v", got.Missing, tc.missing)
+			}
+			if got.EndpointConfigured != (tc.cfg.Endpoint != "" && strings.TrimSpace(tc.cfg.Endpoint) != "") {
+				t.Fatalf("endpointConfigured = %t", got.EndpointConfigured)
+			}
+			if got.RepoConfigured != (len(tc.cfg.Repos) > 0) {
+				t.Fatalf("repoConfigured = %t", got.RepoConfigured)
+			}
+		})
+	}
+}
+
 func TestEffectiveMaxOutputCharsAppliesConfigAndArgument(t *testing.T) {
 	baseCfg := PortableConfig{}
 	if limit, err := effectiveMaxOutputChars(ExecutionInput{}, baseCfg); err != nil || limit != DefaultMaxOutputChars {
