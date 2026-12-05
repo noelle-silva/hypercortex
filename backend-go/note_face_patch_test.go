@@ -43,9 +43,16 @@ func TestPatchNoteFaceReplacesTextIncrementally(t *testing.T) {
 		t.Fatalf("title = %q, want 补丁目标（patch 不得改动标题）", manifest.Title)
 	}
 
-	// 未找到旧文本快速失败。
-	if _, err := svc.patchNoteFace(scope, packageDir, "text", "不存在的文本", "x", false, nil); err == nil {
+	// 未找到旧文本快速失败：PATCH_NOT_FOUND 且文案可操作。
+	_, err = svc.patchNoteFace(scope, packageDir, "text", "不存在的文本", "x", false, nil)
+	if err == nil {
 		t.Fatal("missing oldString must be rejected")
+	}
+	if code := errorCodeOf(err); code != codePatchNotFound {
+		t.Fatalf("missing oldString code = %q, want %q (err: %v)", code, codePatchNotFound, err)
+	}
+	if !strings.Contains(err.Error(), "未找到") {
+		t.Fatalf("missing oldString message = %v, want actionable Chinese text", err)
 	}
 	// 空旧文本快速失败。
 	if _, err := svc.patchNoteFace(scope, packageDir, "text", "", "x", false, nil); err == nil {
@@ -73,9 +80,26 @@ func TestPatchNoteFaceUniquenessAndReplaceAll(t *testing.T) {
 	}
 	packageDir := meta.Dir
 
-	// 不唯一且未开启 replaceAll：快速失败。
-	if _, err := svc.patchNoteFace(scope, packageDir, "text", "重复", "唯一", false, nil); err == nil {
+	// 不唯一且未开启 replaceAll：PATCH_NOT_UNIQUE 且文案给出出现次数与 replaceAll 指引。
+	_, err = svc.patchNoteFace(scope, packageDir, "text", "重复", "唯一", false, nil)
+	if err == nil {
 		t.Fatal("ambiguous oldString must be rejected")
+	}
+	if code := errorCodeOf(err); code != codePatchNotUnique {
+		t.Fatalf("ambiguous oldString code = %q, want %q (err: %v)", code, codePatchNotUnique, err)
+	}
+	for _, fragment := range []string{"不唯一", "2", "replaceAll"} {
+		if !strings.Contains(err.Error(), fragment) {
+			t.Fatalf("ambiguous oldString message missing %q: %v", fragment, err)
+		}
+	}
+	// 被拒绝的补丁不得改动内容。
+	untouched, err := svc.loadNoteFace(scope, packageDir, "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if untouched.Content != "重复 重复 保留" {
+		t.Fatalf("rejected patch mutated content: %q", untouched.Content)
 	}
 	// replaceAll：全部替换。
 	if _, err := svc.patchNoteFace(scope, packageDir, "text", "重复", "唯一", true, nil); err != nil {

@@ -263,6 +263,29 @@ func TestSaveNoteFaceOrderNormalizesAndKeepsAllFaces(t *testing.T) {
 	if code := errorCodeOf(err); code != codeFaceNotFound {
 		t.Fatalf("unknown face order code = %q, want %q", code, codeFaceNotFound)
 	}
+	// 合法面类型但该笔记没有对应面（mindmap 未在此笔记上）：同样按 FACE_NOT_FOUND 拒绝，
+	// 错误点名未知面 id，且笔记内容与面顺序保持原样。
+	before, err := svc.loadNoteManifest(testRepoID(t, svc), packageDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.saveNoteFaceOrder(testRepoID(t, svc), packageDir, []string{"mindmap", "text"}, nil)
+	if err == nil {
+		t.Fatal("face order with valid kind not present on note must be rejected")
+	}
+	if code := errorCodeOf(err); code != codeFaceNotFound {
+		t.Fatalf("valid-kind-not-on-note code = %q, want %q (err: %v)", code, codeFaceNotFound, err)
+	}
+	if !strings.Contains(err.Error(), "mindmap") {
+		t.Fatalf("error must name the unknown faceId: %v", err)
+	}
+	after, err := svc.loadNoteManifest(testRepoID(t, svc), packageDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.UpdatedAtMs != before.UpdatedAtMs || strings.Join(after.FaceOrder, ",") != strings.Join(before.FaceOrder, ",") {
+		t.Fatalf("rejected face order mutated note: before=%#v after=%#v", before, after)
+	}
 
 	saved, err := svc.saveNoteFaceOrder(testRepoID(t, svc), packageDir, []string{"html", "text", "html"}, nil)
 	if err != nil {

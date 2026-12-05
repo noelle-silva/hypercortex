@@ -36,6 +36,7 @@ type favoriteItemRef struct {
 }
 
 type favoritesDoc struct {
+	// Version 是文档结构版本（恒为 1），不是乐观锁令牌；防覆盖校验一律比对 UpdatedAtMs。
 	Version        int                          `json:"version"`
 	RootFolderID   string                       `json:"rootFolderId"`
 	Folders        map[string]favoriteFolder    `json:"folders"`
@@ -271,16 +272,27 @@ func (svc *service) ensureFavorites(scope string) (any, error) {
 }
 
 // saveFavoritesDoc 是收藏夹文档的唯一写入点：写入前统一刷新版本标记，并返回新标记。
+// 版本标记严格递增：同一毫秒内的连续写入也必须得到不同的版本，否则调用方拿上一次
+// 写入返回值做防覆盖校验时，会被同毫秒的下一次写入悄悄绕过。
 func (svc *service) saveFavoritesDoc(scope string, doc favoritesDoc) (float64, error) {
 	target, err := svc.resolvePath(scope, favoritesFile)
 	if err != nil {
 		return 0, err
 	}
-	doc.UpdatedAtMs = nowMs()
+	doc.UpdatedAtMs = nextFavoriteDocVersion(doc.UpdatedAtMs)
 	if err := writeJSONFile(target, doc); err != nil {
 		return 0, err
 	}
 	return doc.UpdatedAtMs, nil
+}
+
+// nextFavoriteDocVersion 给出下一个版本标记：通常取当前毫秒，未前进时在旧版本上 +1 保证严格递增。
+func nextFavoriteDocVersion(previous float64) float64 {
+	now := nowMs()
+	if now <= previous {
+		return previous + 1
+	}
+	return now
 }
 
 // collectFavoriteNoteIDs 递归收集收藏夹（含嵌套子收藏夹）中的笔记标识；

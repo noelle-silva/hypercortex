@@ -233,7 +233,7 @@ func (svc *service) runAssetUploadPipeline(scope string, inputs []assetUploadFil
 		if item.explicitDisplayName {
 			displayName = item.displayName
 		}
-		idx.Assets[item.fileName] = newAssetMetadata(assetIndexEntry{
+		entry := newAssetMetadata(assetIndexEntry{
 			AssetID:      item.assetID,
 			Ext:          item.ext,
 			Path:         item.relPath,
@@ -249,8 +249,10 @@ func (svc *service) runAssetUploadPipeline(scope string, inputs []assetUploadFil
 			Remark:       previous.Remark,
 			Tags:         previous.Tags,
 		})
-		// 引用名与索引中的展示名保持一致：调用方据它判断「这次上传叫什么名字」。
-		ref := resourceRef{AssetID: item.assetID, Mime: item.mimeType, Ext: item.ext, Kind: item.kind, Name: displayName, Marker: assetMarker(item.assetID, item.ext, item.kind)}
+		idx.Assets[item.fileName] = entry
+		// 引用名以持久化档案为准（含规范化后的展示名）：调用方据它判断「这次上传叫什么名字」，
+		// 返回值与后续 search_assets / update_asset_metadata 看到的必须是同一个名字。
+		ref := resourceRef{AssetID: entry.AssetID, Mime: entry.Mime, Ext: entry.Ext, Kind: entry.Kind, Name: entry.DisplayName, Marker: assetMarker(entry.AssetID, entry.Ext, entry.Kind)}
 		out = append(out, ref)
 		committedFiles = append(committedFiles, committedAssetUploadFile{fileIndex: item.fileIndex, resource: ref})
 	}

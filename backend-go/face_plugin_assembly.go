@@ -35,9 +35,17 @@ type facePluginsState struct {
 	DeclarationFingerprint string `json:"declarationFingerprint"`
 }
 
+// faceDerivedIndexFormat 是派生索引的数据口径版本：搜索索引结构（如面清单语义）变化时递增，
+// 与插件声明指纹一起参与调和判定，保证升级后的旧索引在下次仓库激活时被重建。
+const faceDerivedIndexFormat = "2"
+
 // faceDeclarationFingerprint 计算当前已注册插件声明（含能力与设置）的稳定指纹。
+// 指纹同时覆盖派生索引的数据口径版本：口径升级与插件声明变化同样触发重建。
 func faceDeclarationFingerprint() string {
-	payload, err := json.Marshal(faceplugin.ListDeclarations())
+	payload, err := json.Marshal(struct {
+		Format       string                   `json:"format"`
+		Declarations []faceplugin.Declaration `json:"declarations"`
+	}{Format: faceDerivedIndexFormat, Declarations: faceplugin.ListDeclarations()})
 	if err != nil {
 		return ""
 	}

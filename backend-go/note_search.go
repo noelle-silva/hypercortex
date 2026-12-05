@@ -16,7 +16,9 @@ import (
 // 两者统一在"笔记包变化（面内容/元数据）"的刷新点（refreshDerivedIndexesForNote）中更新。
 // 查询按笔记聚合返回结果（Q1），面命中带摘要（Q3），面类型能力决定是否参与（Q4/Q5）。
 
-const noteSearchIndexVersion = 1
+// 搜索索引结构版本：面清单语义变化（如纳入不可搜面以支持类型筛选）时递增，
+// 旧版本索引在读取时按当前协议整体重建（派生数据，可安全重建）。
+const noteSearchIndexVersion = 2
 
 type noteSearchFaceEntry struct {
 	FaceID string `json:"faceId"`
@@ -96,8 +98,12 @@ func (svc *service) loadNoteSearchIndex(scope string) (noteSearchIndex, error) {
 	if err := readJSONFile(path, &idx); err != nil {
 		return noteSearchIndex{Version: noteSearchIndexVersion, Notes: map[string]noteSearchEntry{}}, nil
 	}
-	if idx.Version <= 0 {
-		idx.Version = noteSearchIndexVersion
+	// 结构版本落后：按当前协议整体重建，保证筛选语义（面清单口径）对所有笔记一致生效。
+	if idx.Version != noteSearchIndexVersion {
+		if err := svc.rebuildSearchIndex(scope); err != nil {
+			return noteSearchIndex{Version: noteSearchIndexVersion, Notes: map[string]noteSearchEntry{}}, err
+		}
+		return svc.loadNoteSearchIndex(scope)
 	}
 	if idx.Notes == nil {
 		idx.Notes = map[string]noteSearchEntry{}
@@ -130,21 +136,23 @@ func (svc *service) collectSearchEntryForNote(scope string, packageDir string, m
 	}
 	for _, faceID := range manifest.FaceOrder {
 		face := manifest.Faces[faceID]
-		adapter, ok := faceplugin.Get(face.Kind)
-		if !ok || adapter.SearchText == nil {
-			continue
-		}
-		content, err := svc.readText(scope, filepath.ToSlash(filepath.Join(packageDir, face.File)))
-		if err != nil {
-			continue
-		}
-		text := strings.TrimSpace(adapter.SearchText(content))
-		if text == "" {
-			continue
+		// 面条目记录笔记的所有面（含不可搜面与空正文面）：面类型筛选按「笔记是否含有该类型的面」判定，
+		// 不能因为面不可搜或正文为空而让笔记在筛选列表里凭空消失。
+		// Text 仅由可搜面交出，不可搜面与空正文面自然不参与关键词命中。
+		adapter, known := faceplugin.Get(face.Kind)
+		text := ""
+		if known && adapter.SearchText != nil {
+			if content, err := svc.readText(scope, filepath.ToSlash(filepath.Join(packageDir, face.File))); err == nil {
+				text = strings.TrimSpace(adapter.SearchText(content))
+			}
 		}
 		title := strings.TrimSpace(face.Title)
 		if title == "" {
-			title = adapter.Label
+			if known {
+				title = adapter.Label
+			} else {
+				title = face.Kind
+			}
 		}
 		entry.Faces = append(entry.Faces, noteSearchFaceEntry{FaceID: faceID, Kind: face.Kind, Title: title, Text: text})
 	}
@@ -235,6 +243,7 @@ func normalizeSearchFaceKinds(faceKinds []string) (map[string]bool, []string, er
 		registered[adapter.Kind] = true
 		available = append(available, adapter.Kind)
 	}
+	sort.Strings(available)
 	for _, kind := range faceKinds {
 		kind = strings.TrimSpace(kind)
 		if kind == "" || kindSet[kind] {
@@ -248,6 +257,17 @@ func normalizeSearchFaceKinds(faceKinds []string) (map[string]bool, []string, er
 	}
 	sort.Strings(applied)
 	return kindSet, applied, nil
+}
+
+// noteHasAnyFaceKind 判断搜索索引条目是否含有所请求面类型中的任意一个，
+// 作为面类型筛选的笔记级判定口径（列表模式与搜索模式共用）。
+func noteHasAnyFaceKind(entry noteSearchEntry, kindSet map[string]bool) bool {
+	for _, face := range entry.Faces {
+		if kindSet[face.Kind] {
+			return true
+		}
+	}
+	return false
 }
 
 func stringSliceField(raw []byte, key string) []string {
@@ -350,16 +370,17 @@ func (svc *service) queryNoteSearch(query noteSearchQuery) (noteSearchResult, er
 	matchContent := !explicitFields || fieldSet["content"]
 	matchID := !explicitFields
 
-	tokens := normalizeSearchTokens(query.Query)
-	idx, err := svc.loadNoteSearchIndex(query.Scope)
-	if err != nil {
-		return result, err
-	}
+	// 面类型筛选先校验再读索引：未知类型在产生任何检索副作用之前快速失败。
 	kindSet, appliedKinds, err := normalizeSearchFaceKinds(query.FaceKinds)
 	if err != nil {
 		return result, err
 	}
 	result.AppliedFaceKinds = appliedKinds
+	tokens := normalizeSearchTokens(query.Query)
+	idx, err := svc.loadNoteSearchIndex(query.Scope)
+	if err != nil {
+		return result, err
+	}
 	// 收藏夹范围：非空时只在「该收藏夹（含嵌套子收藏夹）所含笔记」中搜索。
 	var folderNoteIDs map[string]bool
 	if folderID := strings.TrimSpace(query.FolderID); folderID != "" {
@@ -383,6 +404,10 @@ func (svc *service) queryNoteSearch(query noteSearchQuery) (noteSearchResult, er
 			continue
 		}
 		if query.UpdatedToMs > 0 && entry.UpdatedAtMs > query.UpdatedToMs {
+			continue
+		}
+		// 面类型筛选是笔记级硬过滤：无论有无关键词，只保留至少含一个所请求面类型的笔记。
+		if len(kindSet) > 0 && !noteHasAnyFaceKind(entry, kindSet) {
 			continue
 		}
 		hit := noteSearchHit{NoteID: noteID, Title: entry.Title, Description: entry.Description, Dir: entry.Dir, CreatedAtMs: entry.CreatedAtMs, UpdatedAtMs: entry.UpdatedAtMs}

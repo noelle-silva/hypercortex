@@ -18,7 +18,7 @@ func TestPluginDataStateRebuildsOnActivateAndSkipsWhenUnchanged(t *testing.T) {
 	}
 
 	// 预置一条「陈旧」的搜索索引记录（无对应笔记）。
-	stale := noteSearchIndex{Version: 1, Notes: map[string]noteSearchEntry{"ghost": {Title: "陈旧"}}}
+	stale := noteSearchIndex{Version: noteSearchIndexVersion, Notes: map[string]noteSearchEntry{"ghost": {Title: "陈旧"}}}
 	if err := writeJSONFile(filepath.Join(repoRoot, searchIndexFile), stale); err != nil {
 		t.Fatal(err)
 	}

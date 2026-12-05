@@ -408,6 +408,11 @@ func TestAccessServerErrorEnvelopeCarriesCodes(t *testing.T) {
 			body: `{"method":"hypercortex.search.query","params":{"faceKinds":["notakind"]}}`,
 			want: codeUnknownFaceKind,
 		},
+		{
+			name: "unknown search field",
+			body: `{"method":"hypercortex.search.query","params":{"fields":["bogus"]}}`,
+			want: codeUnknownSearchField,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

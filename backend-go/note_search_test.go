@@ -174,7 +174,7 @@ func TestSearchQueryRejectsUnknownFaceKinds(t *testing.T) {
 	if code := errorCodeOf(err); code != codeUnknownFaceKind {
 		t.Fatalf("code = %q, want %q (err: %v)", code, codeUnknownFaceKind, err)
 	}
-	for _, fragment := range []string{"notakind", "html", "markdown"} {
+	for _, fragment := range []string{"notakind", "html", "markdown", "mindmap"} {
 		if !strings.Contains(err.Error(), fragment) {
 			t.Fatalf("error missing %q: %v", fragment, err)
 		}
@@ -186,6 +186,155 @@ func TestSearchQueryRejectsUnknownFaceKinds(t *testing.T) {
 	}
 	if len(ok.Items) != 1 || !reflect.DeepEqual(ok.AppliedFaceKinds, []string{"markdown"}) {
 		t.Fatalf("valid filter result = %#v, applied = %#v", ok.Items, ok.AppliedFaceKinds)
+	}
+}
+
+// 面类型筛选在「无关键词列表模式」同样是笔记级硬过滤：
+// 只返回含有至少一个所请求面类型的笔记，绝不因无关键词而退化为全量列表。
+func TestSearchListModeFiltersByFaceKinds(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	scope := testRepoID(t, svc)
+	idx := noteSearchIndex{Version: noteSearchIndexVersion, Notes: map[string]noteSearchEntry{
+		"list-markdown": {Title: "文本笔记", UpdatedAtMs: 300, Faces: []noteSearchFaceEntry{{FaceID: "text", Kind: "markdown", Title: "文本", Text: "正文"}}},
+		"list-html":     {Title: "网页笔记", UpdatedAtMs: 200, Faces: []noteSearchFaceEntry{{FaceID: "html", Kind: "html", Title: "HTML", Text: ""}}},
+		"list-empty":    {Title: "无面笔记", UpdatedAtMs: 100},
+	}}
+	if err := svc.saveNoteSearchIndex(scope, idx); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := svc.queryNoteSearch(noteSearchQuery{Scope: scope, FaceKinds: []string{"markdown"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Total != 1 || len(res.Items) != 1 || res.Items[0].NoteID != "list-markdown" {
+		t.Fatalf("markdown list items = %#v (total %d), want only list-markdown", res.Items, res.Total)
+	}
+	if !reflect.DeepEqual(res.AppliedFaceKinds, []string{"markdown"}) {
+		t.Fatalf("appliedFaceKinds = %#v, want [markdown]", res.AppliedFaceKinds)
+	}
+
+	// 多面类型并集：markdown 与 html 两面各自命中。
+	union, err := svc.queryNoteSearch(noteSearchQuery{Scope: scope, FaceKinds: []string{"html", "markdown"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if union.Total != 2 || len(union.Items) != 2 {
+		t.Fatalf("union list items = %#v, want 2", union.Items)
+	}
+	// 无匹配面类型的笔记在列表模式同样被过滤为空。
+	none, err := svc.queryNoteSearch(noteSearchQuery{Scope: scope, FaceKinds: []string{"mindmap"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if none.Total != 0 || len(none.Items) != 0 {
+		t.Fatalf("mindmap list items = %#v, want empty", none.Items)
+	}
+}
+
+// 面类型筛选在「有关键词搜索模式」也是笔记级硬过滤：
+// 标题命中但笔记不含所请求面类型时不得返回（筛选不能只作用于面命中）。
+func TestSearchQueryModeFiltersTitleHitsByFaceKinds(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	scope := testRepoID(t, svc)
+	idx := noteSearchIndex{Version: noteSearchIndexVersion, Notes: map[string]noteSearchEntry{
+		"query-html":     {Title: "面类型目标", UpdatedAtMs: 200, Faces: []noteSearchFaceEntry{{FaceID: "html", Kind: "html", Title: "HTML", Text: "无关正文"}}},
+		"query-markdown": {Title: "面类型目标", UpdatedAtMs: 100, Faces: []noteSearchFaceEntry{{FaceID: "text", Kind: "markdown", Title: "文本", Text: "无关正文"}}},
+	}}
+	if err := svc.saveNoteSearchIndex(scope, idx); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := svc.queryNoteSearch(noteSearchQuery{Scope: scope, Query: "面类型目标", FaceKinds: []string{"markdown"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Total != 1 || len(res.Items) != 1 || res.Items[0].NoteID != "query-markdown" {
+		t.Fatalf("markdown query items = %#v (total %d), want only query-markdown", res.Items, res.Total)
+	}
+}
+
+// 不可搜面（如 html）同样计入笔记的面清单：面类型筛选按「笔记含该类型的面」判定，
+// 即使该面不交出搜索文本，列表模式也必须能筛到它。
+func TestSearchListModeIncludesNonSearchableFaceKinds(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	scope := testRepoID(t, svc)
+	created, err := svc.saveNoteFaces(scope, mustJSONRaw(t, map[string]any{
+		"id":        "face-kind-list-html-1",
+		"title":     "网页笔记",
+		"faceKinds": []string{"markdown", "html"},
+		"faces": []map[string]any{
+			{"faceId": "html", "kind": "html", "content": "<div>隐藏正文X</div>"},
+		},
+	}), nil)
+	if err != nil {
+		t.Fatalf("create note failed: %v", err)
+	}
+	dir := created.(map[string]any)["meta"].(noteMeta).Dir
+	manifest, err := svc.loadNoteManifest(scope, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.refreshDerivedIndexesForNote(scope, dir, manifest); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := svc.queryNoteSearch(noteSearchQuery{Scope: scope, FaceKinds: []string{"html"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Total != 1 || len(res.Items) != 1 || res.Items[0].NoteID != "face-kind-list-html-1" {
+		t.Fatalf("html face kind list items = %#v, want the html note", res.Items)
+	}
+	// html 面不可搜：只存在于 html 正文里的关键词不会命中（面清单里保留它只为类型筛选）。
+	contentOnly, err := svc.queryNoteSearch(noteSearchQuery{Scope: scope, Query: "隐藏正文X", Fields: []string{"content"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(contentOnly.Items) != 0 {
+		t.Fatalf("html face must not match content search: %#v", contentOnly.Items)
+	}
+}
+
+// 未知搜索维度快速失败：错误码 UNKNOWN_SEARCH_FIELD 且列出可用维度，绝不静默忽略。
+func TestSearchRejectsUnknownFieldsWithStructuredCode(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	scope := testRepoID(t, svc)
+	_, err := svc.queryNoteSearch(noteSearchQuery{Scope: scope, Query: "x", Fields: []string{"bogus"}})
+	if err == nil {
+		t.Fatal("unknown note search field must be rejected")
+	}
+	if code := errorCodeOf(err); code != codeUnknownSearchField {
+		t.Fatalf("note search field code = %q, want %q (err: %v)", code, codeUnknownSearchField, err)
+	}
+	for _, fragment := range []string{"bogus", "title", "content"} {
+		if !strings.Contains(err.Error(), fragment) {
+			t.Fatalf("note search field error missing %q: %v", fragment, err)
+		}
+	}
+	_, err = svc.queryAssetSearch(assetSearchQuery{Scope: scope, Query: "x", Fields: []string{"bogus"}})
+	if err == nil {
+		t.Fatal("unknown asset search field must be rejected")
+	}
+	if code := errorCodeOf(err); code != codeUnknownSearchField {
+		t.Fatalf("asset search field code = %q, want %q (err: %v)", code, codeUnknownSearchField, err)
+	}
+	for _, fragment := range []string{"bogus", "name", "remark"} {
+		if !strings.Contains(err.Error(), fragment) {
+			t.Fatalf("asset search field error missing %q: %v", fragment, err)
+		}
 	}
 }
 

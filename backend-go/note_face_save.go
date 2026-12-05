@@ -268,10 +268,10 @@ func (svc *service) patchNoteFace(scope string, packageDir string, faceID string
 	content := doc.Content
 	count := strings.Count(content, oldString)
 	if count == 0 {
-		return nil, errors.New("未找到要替换的旧文本")
+		return nil, coded(codePatchNotFound, "未找到要替换的旧文本：请在面内容中确认该文本存在后再修改")
 	}
 	if count > 1 && !replaceAll {
-		return nil, fmt.Errorf("旧文本在面内容中不唯一（出现 %d 次），请提供更多上下文或使用 replaceAll", count)
+		return nil, coded(codePatchNotUnique, "旧文本在面内容中不唯一（出现 %d 次），请提供更多上下文或使用 replaceAll 全部替换", count)
 	}
 	next := strings.Replace(content, oldString, newString, 1)
 	if replaceAll {
