@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 后端写接口语义全面加固：乐观锁升级为显式指针校验（`expectedVersion <= 0` 触发 `VERSION_CONFLICT`）；搜索 `faceKinds` 与 `faceOrder` 校验未知面类型/面 ID（`UNKNOWN_FACE_KIND` / `FACE_NOT_FOUND`）；面设置严格区分未知设置项与非法值（`UNKNOWN_FACE_SETTING` / `INVALID_FACE_SETTING`），空设置 `{}` 不改动 `updatedAtMs`；同类型多面返回领域错误 `DUPLICATE_FACE_KIND`；版本重复发布透传 `ALREADY_UP_TO_DATE`；裸 hash 附件 ID 唯一时自动解析；附件上传去重保留显式 `displayName`。
 - 未知笔记面类型改为快速失败：新建与保存接口提交非法面类型时直接报错，不再静默丢弃；校验在产生任何磁盘副作用之前完成。
 - 附件上传源文件缺失时报错明示「源文件不存在」，不再误报为附件不存在。
 - 新建收藏夹与收藏条目的标识格式与界面侧统一（36 进制毫秒时间前缀 + 随机后缀），不再两套格式并存。
