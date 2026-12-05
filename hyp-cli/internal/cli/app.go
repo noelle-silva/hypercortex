@@ -18,11 +18,49 @@ type IO struct {
 	Stderr io.Writer
 }
 
-// Run 是 hyp CLI 的主入口，返回标准进程退出码（0 成功，1 失败）。
+// 分层退出码：调用方脚本可只凭退出码区分错误大类，细分类别见 metadata.code。
+const (
+	ExitOK       = 0 // 成功
+	ExitGeneral  = 1 // 其他通用错误（EXECUTION_FAILED / INTERNAL_ERROR / 未知后端错误）
+	ExitUsage    = 2 // 参数 / 用法 / 校验错误
+	ExitConfig   = 3 // 配置 / 仓库错误
+	ExitNetwork  = 4 // 网络 / 超时错误
+	ExitNotFound = 5 // 资源不存在
+	ExitConflict = 6 // 并发冲突 / 状态冲突
+)
+
+// ExitCodeForError 把机器可读错误码映射为进程退出码；空码与未知码归入通用错误（1）。
+func ExitCodeForError(code string) int {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case "":
+		return ExitGeneral
+	case hypcore.CodeInvalidArgument, hypcore.CodeUnknownFlag, hypcore.CodeUnknownCommand,
+		hypcore.CodeMissingRequiredArgument, hypcore.CodeInvalidJSON, hypcore.CodeConfirmationRequired,
+		hypcore.CodeOutputBudgetTooSmall, hypcore.CodeUnknownFaceKind, hypcore.CodeUnknownFaceSetting,
+		hypcore.CodeInvalidFaceSetting, hypcore.CodeDuplicateFaceKind:
+		return ExitUsage
+	case hypcore.CodeConfigNotFound, hypcore.CodeConfigInvalid, hypcore.CodeConfigIncomplete,
+		hypcore.CodeRepoRequired, hypcore.CodeRepoNotRegistered:
+		return ExitConfig
+	case hypcore.CodeTimeout, hypcore.CodeConnectionFailed, hypcore.CodeDNSFailed,
+		hypcore.CodeNetworkError, hypcore.CodeInvalidResponse:
+		return ExitNetwork
+	case hypcore.CodeNoteNotFound, hypcore.CodeFaceNotFound, hypcore.CodeVersionNotFound,
+		hypcore.CodeFolderNotFound, hypcore.CodeAssetNotFound, hypcore.CodeFileNotFound:
+		return ExitNotFound
+	case hypcore.CodeVersionConflict, hypcore.CodeDuplicateFavorite:
+		return ExitConflict
+	default:
+		return ExitGeneral
+	}
+}
+
+// Run 是 hyp CLI 的主入口，返回分层进程退出码（0 成功，2 用法，3 配置/仓库，4 网络，
+// 5 资源不存在，6 冲突，1 其他失败）。
 func Run(ctx context.Context, args []string, ioStreams IO) int {
 	if len(args) == 0 {
 		printRootHelp(ioStreams.Stdout)
-		return 0
+		return ExitOK
 	}
 
 	// 顶层快捷选项：--version / -v / --help / -h
@@ -30,10 +68,10 @@ func Run(ctx context.Context, args []string, ioStreams IO) int {
 		switch args[0] {
 		case "--version", "-v", "version":
 			fmt.Fprintf(ioStreams.Stdout, "hyp %s\n", hypcli.Version())
-			return 0
+			return ExitOK
 		case "--help", "-h", "help":
 			printRootHelp(ioStreams.Stdout)
-			return 0
+			return ExitOK
 		}
 	}
 
@@ -46,20 +84,20 @@ func Run(ctx context.Context, args []string, ioStreams IO) int {
 	if group == "" {
 		if hasFlag(preFlags, "--help", "-h") {
 			printRootHelp(ioStreams.Stdout)
-			return 0
+			return ExitOK
 		}
 		if hasFlag(preFlags, "--version", "-v") {
 			fmt.Fprintf(ioStreams.Stdout, "hyp %s\n", hypcli.Version())
-			return 0
+			return ExitOK
 		}
 		printRootHelp(ioStreams.Stdout)
-		return 0
+		return ExitOK
 	}
 
 	combined := append(append([]string{}, preFlags...), subArgs...)
 	switch strings.ToLower(group) {
 	case "help":
-		return runHelp(subArgs, ioStreams)
+		return runHelp(ctx, subArgs, ioStreams)
 	case "version":
 		return runVersionGroup(ctx, combined, ioStreams)
 	case "config":
@@ -80,7 +118,7 @@ func Run(ctx context.Context, args []string, ioStreams IO) int {
 		return runExecCommand(ctx, combined, ioStreams)
 	default:
 		jsonMode := hasFlag(combined, "--json", "")
-		return writeCLIError(ioStreams, "", "", jsonMode, fmt.Errorf("unknown command %q (run 'hyp --help' for usage)", group))
+		return writeCLIError(ioStreams, "", "", jsonMode, hypcore.Errorf(hypcore.CodeUnknownCommand, "unknown command %q (run 'hyp --help' for usage)", group))
 	}
 }
 
@@ -110,14 +148,19 @@ func extractCommandHead(args []string) (group string, rest []string, preFlags []
 				preFlags = append(preFlags, arg)
 				if spec.kind != flagBool && !hasInline {
 					if i+1 >= len(args) {
-						return "", nil, nil, fmt.Errorf("flag --%s requires a value", name)
+						return "", nil, nil, hypcore.Errorf(hypcore.CodeMissingRequiredArgument, "flag --%s requires a value", name)
 					}
 					i++
 					preFlags = append(preFlags, args[i])
 				}
 				continue
 			}
-			return "", nil, nil, fmt.Errorf("unknown global flag: --%s", name)
+			message := fmt.Sprintf("unknown global flag: --%s", name)
+			// 顶层位置额外接受 --version（它不走 parseFlags，由本函数直接识别），故纳入候选。
+			if suggestion := suggestFlagName(name, append(globalFlagNames(), "version")); suggestion != "" {
+				message += "; did you mean: --" + suggestion + "?"
+			}
+			return "", nil, nil, hypcore.Errorf(hypcore.CodeUnknownFlag, "%s", message)
 		}
 		if strings.HasPrefix(arg, "-") && len(arg) == 2 && arg != "-" {
 			short := arg[1:]
@@ -125,14 +168,14 @@ func extractCommandHead(args []string) (group string, rest []string, preFlags []
 				preFlags = append(preFlags, arg)
 				if spec.kind != flagBool {
 					if i+1 >= len(args) {
-						return "", nil, nil, fmt.Errorf("flag -%s requires a value", short)
+						return "", nil, nil, hypcore.Errorf(hypcore.CodeMissingRequiredArgument, "flag -%s requires a value", short)
 					}
 					i++
 					preFlags = append(preFlags, args[i])
 				}
 				continue
 			}
-			return "", nil, nil, fmt.Errorf("unknown global flag: -%s", short)
+			return "", nil, nil, hypcore.Errorf(hypcore.CodeUnknownFlag, "unknown global flag: -%s", short)
 		}
 		return arg, args[i+1:], preFlags, nil
 	}
@@ -155,6 +198,15 @@ func lookupGlobalShort(short string) (flagSpec, bool) {
 		}
 	}
 	return flagSpec{}, false
+}
+
+// globalFlagNames 返回全部全局长标志名，供未知全局标志做编辑距离提示。
+func globalFlagNames() []string {
+	names := make([]string, 0, len(globalFlagSpecs))
+	for _, spec := range globalFlagSpecs {
+		names = append(names, spec.name)
+	}
+	return names
 }
 
 func hasFlag(args []string, longName string, shortName string) bool {
@@ -201,7 +253,7 @@ func buildCoreInput(action string, pf *parsedFlags, arguments map[string]any) (h
 			return hypcore.ExecutionInput{}, err
 		}
 		if val < 1 {
-			return hypcore.ExecutionInput{}, fmt.Errorf("flag --timeout-ms must be greater than zero")
+			return hypcore.ExecutionInput{}, hypcore.Errorf(hypcore.CodeInvalidArgument, "flag --timeout-ms must be greater than zero")
 		}
 		timeoutMs = val
 		arguments["timeoutMs"] = val
@@ -226,22 +278,59 @@ func executeAction(ctx context.Context, ioStreams IO, action string, pf *parsedF
 	return writeCoreOutput(ioStreams, output, pf.flagBool("json"))
 }
 
+// writeCoreOutput 写出一次动作结果：
+//   - 文本模式：正文（含 [hyp] 信息条）原样输出；失败走 stderr，退出码按错误码分层。
+//   - --json 模式：剥离正文末尾的 [hyp] 状态尾巴并移入 metadata.statusLine，保证 content
+//     只含业务正文；metadata["data"] 自动提升为干净的顶层 data 字段；失败响应必带 code。
 func writeCoreOutput(ioStreams IO, output hypcore.ExecutionOutput, jsonMode bool) int {
+	if output.Metadata == nil {
+		output.Metadata = map[string]any{}
+	}
+	failed := output.Status != hypcore.StatusSuccess
+	if failed {
+		code := metadataCode(output.Metadata)
+		if code == "" {
+			code = classifyFailureCode(firstNonEmptyLine(output.Error, output.Content))
+			output.Metadata["code"] = code
+		}
+		// 信息条同样必带 code=...：已有则保持原样，缺失则补齐，绝不出现无码的失败信息条。
+		output.Content = hypcore.AppendFactToEnvelope(output.Content, "code", code)
+		if strings.TrimSpace(output.Error) == "" {
+			metadataError, _ := output.Metadata["error"].(string)
+			output.Error = firstNonEmptyLine(metadataError, output.Content)
+		}
+	}
+
 	if jsonMode {
+		body, statusLine := hypcore.SplitEnvelope(output.Content)
+		output.Content = body
+		if statusLine != "" {
+			output.Metadata["statusLine"] = statusLine
+		}
+		if data, ok := output.Metadata["data"]; ok {
+			if output.Data == nil {
+				output.Data = data
+			}
+			delete(output.Metadata, "data")
+		}
+		if len(output.Metadata) == 0 {
+			output.Metadata = nil
+		}
 		enc := json.NewEncoder(ioStreams.Stdout)
 		enc.SetIndent("", "  ")
 		enc.SetEscapeHTML(false)
 		_ = enc.Encode(output)
-		if output.Status != hypcore.StatusSuccess {
-			return 1
+		if failed {
+			return ExitCodeForError(metadataCode(output.Metadata))
 		}
-		return 0
+		return ExitOK
 	}
+
 	target := ioStreams.Stdout
-	exitCode := 0
-	if output.Status != hypcore.StatusSuccess {
+	exitCode := ExitOK
+	if failed {
 		target = ioStreams.Stderr
-		exitCode = 1
+		exitCode = ExitCodeForError(metadataCode(output.Metadata))
 	}
 	content := strings.TrimRight(output.Content, "\n")
 	if content != "" {
@@ -250,9 +339,20 @@ func writeCoreOutput(ioStreams IO, output hypcore.ExecutionOutput, jsonMode bool
 	return exitCode
 }
 
+// metadataCode 读取元数据中的机器可读错误码。
+func metadataCode(metadata map[string]any) string {
+	if metadata == nil {
+		return ""
+	}
+	code, _ := metadata["code"].(string)
+	return strings.TrimSpace(code)
+}
+
+// writeCLIError 写出 CLI 层错误：所有失败响应都带非空 code，退出码按错误码分层。
 func writeCLIError(ioStreams IO, action string, repo string, jsonMode bool, err error) int {
 	msg := err.Error()
-	meta := map[string]any{"error": msg}
+	code := classifyErrorCode(err)
+	meta := map[string]any{"error": msg, "code": code}
 	if action != "" {
 		meta["action"] = action
 	}
@@ -266,19 +366,108 @@ func writeCLIError(ioStreams IO, action string, repo string, jsonMode bool, err 
 	if repo != "" {
 		parts = append(parts, "repo="+repo)
 	}
+	content := hypcore.AppendFactToEnvelope(msg+"\n"+strings.Join(parts, " "), "code", code)
 	output := hypcore.ExecutionOutput{
 		Status:   hypcore.StatusFailed,
-		Content:  msg + "\n" + strings.Join(parts, " "),
+		Content:  content,
 		Error:    msg,
 		Metadata: meta,
 	}
 	return writeCoreOutput(ioStreams, output, jsonMode)
 }
 
-func runHelp(args []string, ioStreams IO) int {
+// classifyErrorCode 给出错误的机器可读码：优先取错误自带的码，缺失时按文案特征兜底归类。
+func classifyErrorCode(err error) string {
+	if code := hypcore.ErrorCode(err); code != "" {
+		return code
+	}
+	if err == nil {
+		return hypcore.CodeExecutionFailed
+	}
+	return classifyFailureCode(err.Error())
+}
+
+// classifyFailureCode 按错误消息特征把无码失败归类到标准错误码，保证失败响应永不带空 code。
+func classifyFailureCode(message string) string {
+	lower := strings.ToLower(message)
+	switch {
+	case strings.Contains(lower, "invalid json"):
+		return hypcore.CodeInvalidJSON
+	case strings.Contains(lower, "unknown flag"):
+		return hypcore.CodeUnknownFlag
+	case strings.Contains(lower, "unsupported action"):
+		return hypcore.CodeInvalidArgument
+	case strings.Contains(lower, "unknown command"), strings.Contains(lower, "subcommand"):
+		return hypcore.CodeUnknownCommand
+	case strings.Contains(message, "配置文件尚未初始化"):
+		return hypcore.CodeConfigNotFound
+	case containsAny(message, "未找到配置文件", "仓库配置无效", "配置文件格式无效", "缺少访问地址",
+		"缺少访问钥匙", "至少注册一条仓库条目", "访问地址（endpoint）"):
+		return hypcore.CodeConfigInvalid
+	case strings.Contains(message, "未找到仓库"):
+		return hypcore.CodeRepoNotRegistered
+	case strings.Contains(message, "不存在"):
+		return notFoundCodeByObject(message)
+	case containsAny(lower, "unknown argument", "is required", "must be", "unexpected positional argument",
+		"cannot specify both", "cannot mix", "requires section", "has unknown field"):
+		return hypcore.CodeInvalidArgument
+	default:
+		return hypcore.CodeExecutionFailed
+	}
+}
+
+// notFoundCodeByObject 按错误文案中的对象名归类资源不存在错误码。
+func notFoundCodeByObject(message string) string {
+	switch {
+	case strings.Contains(message, "版本"):
+		return hypcore.CodeVersionNotFound
+	case strings.Contains(message, "附件"):
+		return hypcore.CodeAssetNotFound
+	case strings.Contains(message, "收藏夹"):
+		return hypcore.CodeFolderNotFound
+	case strings.Contains(message, "面"):
+		return hypcore.CodeFaceNotFound
+	case strings.Contains(message, "笔记"):
+		return hypcore.CodeNoteNotFound
+	case strings.Contains(message, "文件"):
+		return hypcore.CodeFileNotFound
+	default:
+		return hypcore.CodeExecutionFailed
+	}
+}
+
+// containsAny 判断文本是否包含任一子串。
+func containsAny(text string, fragments ...string) bool {
+	for _, fragment := range fragments {
+		if strings.Contains(text, fragment) {
+			return true
+		}
+	}
+	return false
+}
+
+// firstNonEmptyLine 返回文本中第一个非空行；全空时返回空串。
+func firstNonEmptyLine(values ...string) string {
+	for _, value := range values {
+		for _, line := range strings.Split(value, "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+// runHelp 是 `hyp help` 的统一路由：支持 `hyp help <命令组>` 与
+// `hyp help <命令组> <子命令>`；二级帮助直接转发为 `<命令组> <子命令> --help`，
+// 与 `hyp note read --help` 走完全相同的渲染路径，杜绝两套帮助文案漂移。
+func runHelp(ctx context.Context, args []string, ioStreams IO) int {
 	if len(args) == 0 {
 		printRootHelp(ioStreams.Stdout)
-		return 0
+		return ExitOK
+	}
+	if len(args) >= 2 {
+		return Run(ctx, []string{args[0], args[1], "--help"}, ioStreams)
 	}
 	switch strings.ToLower(args[0]) {
 	case "config":
@@ -300,11 +489,9 @@ func runHelp(args []string, ioStreams IO) int {
 	case "exec":
 		printExecHelp(ioStreams.Stdout)
 	default:
-		fmt.Fprintf(ioStreams.Stderr, "unknown help topic %q\n\n", args[0])
-		printRootHelp(ioStreams.Stderr)
-		return 1
+		return writeCLIError(ioStreams, "", "", false, hypcore.Errorf(hypcore.CodeUnknownCommand, "unknown help topic %q (run 'hyp help' for usage)", args[0]))
 	}
-	return 0
+	return ExitOK
 }
 
 func printRootHelp(w io.Writer) {
@@ -322,7 +509,7 @@ func printRootHelp(w io.Writer) {
   asset     附件管理（search / list / upload / update-meta）
   fav       收藏夹管理（list / create-folder / update-folder / add / remove / move）
   trash     回收站只读查看（list）
-  exec      按原始动作名直接以 JSON 入参调用任意 26 项能力
+  exec      按原始动作名直接以 JSON 入参调用任意 26 项能力（--list-actions 查看动作清单）
 
 全局选项:
   --data-dir <DIR>          覆盖便携数据目录（默认 <exe所在目录>/hyp-data，也可用 HYP_DATA_DIR）
@@ -330,11 +517,23 @@ func printRootHelp(w io.Writer) {
   --max-output-chars <N>    下调本次正文输出字符数上限
   --timeout-ms <N>          单次 HTTP 请求超时（毫秒）
   --description <TEXT>      调用原因备注（仅记录于元数据）
-  --json                    以结构化 JSON 输出结果（含 status/content/error/metadata）
+  --json                    以结构化 JSON 输出结果（失败必带 metadata.code；statusLine 收纳 [hyp] 信息条）
   -v, --version             输出版本号
   -h, --help                显示帮助信息
 
-查看子命令帮助:
-  hyp help <命令组>   或   hyp <命令组> --help
+退出码:
+  0  成功
+  1  其他通用错误（EXECUTION_FAILED / INTERNAL_ERROR）
+  2  参数 / 用法 / 校验错误（INVALID_ARGUMENT / UNKNOWN_FLAG / INVALID_JSON ...）
+  3  配置 / 仓库错误（CONFIG_INVALID / REPO_REQUIRED / REPO_NOT_REGISTERED ...）
+  4  网络 / 超时错误（TIMEOUT / CONNECTION_FAILED / DNS_FAILED ...）
+  5  资源不存在（NOTE_NOT_FOUND / FACE_NOT_FOUND / VERSION_NOT_FOUND ...）
+  6  并发 / 状态冲突（VERSION_CONFLICT / DUPLICATE_FAVORITE ...）
+
+查看帮助:
+  hyp help <命令组>                或  hyp <命令组> --help
+  hyp help <命令组> <子命令>       例如  hyp help note read
+  hyp exec <action> --help         查看单个动作的参数说明与 JSON 调用示例
+  hyp exec --list-actions          查看全部动作的结构化参数清单
 `, hypcli.Version())
 }
