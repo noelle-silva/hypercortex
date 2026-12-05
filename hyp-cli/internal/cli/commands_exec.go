@@ -522,7 +522,8 @@ func writeActionList(ioStreams IO, jsonMode bool) int {
 // renderActionList 渲染动作清单文本：按业务分类分组，逐个列出全部参数名。
 func renderActionList(summaries []actionSummary) string {
 	var builder strings.Builder
-	fmt.Fprintf(&builder, "hyp exec 支持的动作（共 %d 项）\n\n", len(summaries))
+	fmt.Fprintf(&builder, "hyp exec 支持的动作（共 %d 项）\n", len(summaries))
+	builder.WriteString("提示：所有动作都会访问远端仓库，调用时必须带上公共参数 -r/--repo <ID>（动作清单只列专属参数）。\n\n")
 	currentCategory := ""
 	for _, summary := range summaries {
 		if summary.Category != currentCategory {

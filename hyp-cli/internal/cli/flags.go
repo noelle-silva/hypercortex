@@ -234,11 +234,18 @@ func flagAliases(name string) []string {
 	return aliases
 }
 
-// splitRepeatableList 把可重复标志（且每个值支持逗号分隔）展开为字符串切片。
+// isListValueSeparator 判定列表标志值的分隔符：半角逗号，以及中文输入法直接输入的
+// 全角顿号 、 (U+3001) 与全角逗号 ， (U+FF0C)，让 --face-order 'html、text' 这类
+// 中文输入与 ASCII 写法行为完全一致。
+func isListValueSeparator(r rune) bool {
+	return r == ',' || r == '、' || r == '，'
+}
+
+// splitRepeatableList 把可重复标志（且每个值支持半角 / 全角分隔符）展开为字符串切片。
 func splitRepeatableList(rawValues []string) []string {
 	out := make([]string, 0, len(rawValues))
 	for _, raw := range rawValues {
-		for _, part := range strings.Split(raw, ",") {
+		for _, part := range strings.FieldsFunc(raw, isListValueSeparator) {
 			if trimmed := strings.TrimSpace(part); trimmed != "" {
 				out = append(out, trimmed)
 			}
