@@ -34,6 +34,10 @@ func runCreateNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if err != nil {
 		return s.fail("parse create_note request", err, nil)
 	}
+	// 建笔记前先本地校验面类型唯一性：后端一旦建出笔记，正文写入失败就会留下孤儿笔记。
+	if err := validateCreateFaceKinds(faces, faceKinds); err != nil {
+		return s.fail("parse create_note request", err, nil)
+	}
 
 	noteInput := map[string]any{}
 	setString(noteInput, "title", title)
@@ -247,7 +251,7 @@ func runPatchFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	setNumber(params, "expectedVersion", expectedVersion)
 	raw, err := s.client.call(ctx, "hypercortex.notes.patchFace", params)
 	if err != nil {
-		return s.fail("patch face", err, map[string]any{"dir": dir, "faceId": faceID})
+		return s.fail("patch face", classifyPatchError(err), map[string]any{"dir": dir, "faceId": faceID})
 	}
 	var result noteSaveResult
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -261,6 +265,35 @@ func runPatchFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	}
 	metadata := map[string]any{"noteId": result.Meta.ID, "dir": dir, "faceId": faceID, "version": int64(version)}
 	return s.succeed(ActionPatchFace, renderPatchFace(result, faceID, replaceAll), facts, metadata)
+}
+
+// classifyPatchError 把 patch_face 的语义失败收敛到两类稳定错误码：
+// 旧文本命中多处 → PATCH_NOT_UNIQUE；旧文本不存在 → PATCH_NOT_FOUND。
+// 优先认后端结构化错误码，其次认后端稳定文案；其余错误（网络、版本冲突等）原样透传。
+func classifyPatchError(err error) error {
+	switch errorCode(err) {
+	case CodePatchNotUnique, CodePatchNotFound:
+		return err
+	}
+	message := err.Error()
+	switch {
+	case containsAnyText(message, "不唯一", "多处", "匹配到多", "多于一处", "matches more than once", "not unique"):
+		return coded(CodePatchNotUnique, "%s", message)
+	case containsAnyText(message, "未找到要替换", "找不到要替换", "未找到旧文本", "未找到匹配", "oldString not found"):
+		return coded(CodePatchNotFound, "%s", message)
+	default:
+		return err
+	}
+}
+
+// containsAnyText 判断文本是否包含任一子串。
+func containsAnyText(text string, fragments ...string) bool {
+	for _, fragment := range fragments {
+		if strings.Contains(text, fragment) {
+			return true
+		}
+	}
+	return false
 }
 
 // runAppendNote 在指定面正文末尾追加内容：读当前面内容 → 自动补换行 → 写回，无需整篇覆写。
@@ -466,6 +499,40 @@ func noteFaceContentsArg(input ExecutionInput) ([]map[string]any, error) {
 	}
 	return out, nil
 }
+
+// validateCreateFaceKinds 校验新建笔记的面类型清单：
+// 同一清单内同一面类型最多一个面（faceKinds 重复声明，或 faces 里两个同类型面）。
+// faces 与 faceKinds 使用同一类型是正常用法（声明 + 一步写正文），不视为重复。
+// 校验必须先于 create RPC，避免「笔记已建、正文无效」的孤儿笔记。
+func validateCreateFaceKinds(faces []map[string]any, faceKinds []string) error {
+	declared := map[string]bool{}
+	for _, kind := range faceKinds {
+		trimmed := strings.TrimSpace(kind)
+		if trimmed == "" {
+			continue
+		}
+		if declared[trimmed] {
+			return coded(CodeDuplicateFaceKind, duplicateFaceKindMessage, trimmed)
+		}
+		declared[trimmed] = true
+	}
+	seen := map[string]bool{}
+	for _, face := range faces {
+		kind, _ := face["kind"].(string)
+		kind = strings.TrimSpace(kind)
+		if kind == "" {
+			continue
+		}
+		if seen[kind] {
+			return coded(CodeDuplicateFaceKind, duplicateFaceKindMessage, kind)
+		}
+		seen[kind] = true
+	}
+	return nil
+}
+
+// duplicateFaceKindMessage 是面类型重复的统一规则文案：只讲规则，不暴露后端内部文件名。
+const duplicateFaceKindMessage = "面类型 %s 最多只能有一个面；额外内容请合并到同一面，或使用其他面类型"
 
 // noteResultVersion 取笔记写入结果的新版本标记：优先显式版本，缺省回落到清单更新时间。
 func noteResultVersion(result noteSaveResult) float64 {

@@ -48,7 +48,7 @@ func runVersionGroup(ctx context.Context, args []string, ioStreams IO) int {
 	case "diff":
 		return runVersionDiff(ctx, rest, ioStreams)
 	default:
-		return writeCLIError(ioStreams, "version", "", hasFlag(rest, "--json", ""), fmt.Errorf("unknown version subcommand %q", sub))
+		return runUnknownSubcommand(ioStreams, "version", sub, rest)
 	}
 }
 
@@ -267,7 +267,12 @@ func printVersionPublishHelp(w io.Writer) {
 参数:
   --dir <DIR>                 笔记目录；--note-id <ID> 可替代，经搜索索引解析目录
   --commit-name <NAME>        提交名（必填）
-  --commit-name-file <PATH|-> 从文件读取提交名（"-" 从 stdin），适合含 & | < > ^ 等特殊字符
+  --commit-name-file <PATH|-> 从文件读取提交名（"-" 从 stdin）
+
+Windows 命令行提示:
+  提交名含 & | < > ^ 等 cmd 元字符时，--commit-name 会被 shell 解析成命令分隔或重定向，
+  请改用 --commit-name-file（或加引号转义）：例如 echo 修复&调整 | hyp version publish --commit-name-file -
+  含 & | < > ^ 的提交名一律推荐 --commit-name-file，避免被截断或误执行。
 
 幂等行为:
   内容与最新发布版本一致时按成功返回（退出码 0）：metadata.skipped=true、code=ALREADY_UP_TO_DATE，

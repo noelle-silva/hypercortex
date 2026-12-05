@@ -218,6 +218,7 @@ func Execute(ctx context.Context, input ExecutionInput) ExecutionOutput {
 
 // validateArguments 校验本次调用参数都在该动作允许的清单内，并一次性点名全部缺失必填项：
 // 未知参数与缺失参数都快速失败，杜绝「传了但没生效」与逐个试错。
+// 未知参数附编辑距离最近的候选（did you mean），缺失必填一次报全。
 func validateArguments(input ExecutionInput, action string) error {
 	allowed := map[string]bool{}
 	for _, key := range commonArgumentNames {
@@ -226,6 +227,7 @@ func validateArguments(input ExecutionInput, action string) error {
 	for _, key := range actionArgumentNames[action] {
 		allowed[key] = true
 	}
+	candidates := append(append([]string{}, commonArgumentNames...), actionArgumentNames[action]...)
 	unknown := make([]string, 0)
 	for key := range input.Arguments {
 		if !allowed[key] {
@@ -234,7 +236,15 @@ func validateArguments(input ExecutionInput, action string) error {
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		return fmt.Errorf("unknown argument(s) for action %s: %s", action, strings.Join(unknown, ", "))
+		parts := make([]string, 0, len(unknown))
+		for _, key := range unknown {
+			message := key
+			if suggestion := SuggestName(key, candidates); suggestion != "" {
+				message += " (did you mean: " + suggestion + "?)"
+			}
+			parts = append(parts, message)
+		}
+		return coded(codeInvalidArgument, "unknown argument(s) for action %s: %s", action, strings.Join(parts, ", "))
 	}
 	missing := make([]string, 0)
 	for _, key := range actionRequiredArguments[action] {
@@ -243,7 +253,7 @@ func validateArguments(input ExecutionInput, action string) error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("missing required argument(s) for action %s: %s", action, strings.Join(missing, ", "))
+		return coded(CodeMissingRequiredArgument, "missing required argument(s) for action %s: %s", action, strings.Join(missing, ", "))
 	}
 	return nil
 }
@@ -303,6 +313,8 @@ func openSession(input ExecutionInput, action string) (session, error) {
 }
 
 // succeed 组合正文与信息条，并返回成功输出。
+// 未显式声明 data 的动作自动提炼一份结构化 data 视图：全部读写动作在 --json 模式下
+// 都拥有干净的顶层 data，字段口径与读动作保持一致。
 func (s session) succeed(action string, payload string, facts []resultFact, metadata map[string]any) ExecutionOutput {
 	content, truncated := composeContent(payload, action, s.entry.ID, facts, s.maxOutput)
 	if metadata == nil {
@@ -319,7 +331,35 @@ func (s session) succeed(action string, payload string, facts []resultFact, meta
 	if truncated {
 		metadata["truncated"] = true
 	}
+	if _, ok := metadata["data"]; !ok {
+		if data := structuredDataView(metadata); data != nil {
+			metadata["data"] = data
+		}
+	}
 	return ExecutionOutput{Status: StatusSuccess, Content: content, Metadata: metadata}
+}
+
+// structuredDataView 从成功结果元数据提炼结构化 data 视图：
+// 剔除信封身份字段（动作、仓库、调用备注）与状态字段，其余业务结果字段原样保留。
+func structuredDataView(metadata map[string]any) map[string]any {
+	if len(metadata) == 0 {
+		return nil
+	}
+	envelopeKeys := map[string]bool{
+		"action": true, "repo": true, "repoDescription": true, "description": true,
+		"truncated": true, "code": true, "error": true, "data": true,
+	}
+	out := make(map[string]any, len(metadata))
+	for key, value := range metadata {
+		if envelopeKeys[key] || value == nil {
+			continue
+		}
+		out[key] = value
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // fail 返回带仓库身份的失败输出：失败同样携带信息条（动作、仓库、标识符与错误码）。
@@ -339,6 +379,15 @@ func queryMetadata(query string) map[string]any {
 	return map[string]any{"query": query}
 }
 
+// validationScopePrefix 是参数解析 / 校验失败的作用域前缀：
+// 以它开头的失败统一归入 INVALID_ARGUMENT（退出码 2），不依赖每条错误手工带码。
+const validationScopePrefix = "parse "
+
+// isValidationScope 判断失败作用域是否是本地参数解析 / 校验阶段。
+func isValidationScope(scope string) bool {
+	return strings.HasPrefix(scope, validationScopePrefix)
+}
+
 // failure 是统一的失败输出：如实说明失败原因，不返回假成功；
 // 失败同样携带信息条（动作、仓库、标识符与错误码）。
 func failure(scope string, err error, action string, repoID string, metadata map[string]any) ExecutionOutput {
@@ -349,8 +398,12 @@ func failure(scope string, err error, action string, repoID string, metadata map
 	if err != nil {
 		errorMessage = scope + ": " + err.Error()
 	}
+	// 失败码统一在这里落库：错误自带码优先；参数解析 / 校验阶段（parse ... request）
+	// 一律归入 INVALID_ARGUMENT，保证本地校验失败绝不会以 EXECUTION_FAILED 漏出。
 	if code := errorCode(err); code != "" {
 		metadata["code"] = code
+	} else if isValidationScope(scope) {
+		metadata["code"] = codeInvalidArgument
 	}
 	metadata["error"] = errorMessage
 	if action != "" {

@@ -187,9 +187,9 @@ func TestAssetUploadRequiresMatchingDisplayNames(t *testing.T) {
 		return append([]string{"--data-dir", dataDir, "-r", "notes"}, args...)
 	}
 
-	// 2 个文件 + 1 个显示名：明确报错，且不发任何 RPC。
+	// 2 个文件 + 1 个显示名：明确报错（退出码 2），且不发任何 RPC。
 	code, _, errOut := runCLI(base("asset", "upload", "--file", first, "--file", second, "--display-name", "只有一个"), "")
-	if code == 0 || !strings.Contains(errOut, "must exactly match file count") {
+	if code != ExitUsage || !strings.Contains(errOut, "必须与文件数量（2）完全一致") {
 		t.Fatalf("mismatched names => code=%d err=%q", code, errOut)
 	}
 	if len(m.calls) != 0 {

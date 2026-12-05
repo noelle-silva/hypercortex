@@ -33,7 +33,7 @@ func runTrashGroup(ctx context.Context, args []string, ioStreams IO) int {
 		}
 		return executeAction(ctx, ioStreams, hypcore.ActionListTrash, pf, map[string]any{})
 	default:
-		return writeCLIError(ioStreams, "trash", "", hasFlag(rest, "--json", ""), fmt.Errorf("unknown trash subcommand %q", sub))
+		return runUnknownSubcommand(ioStreams, "trash", sub, rest)
 	}
 }
 

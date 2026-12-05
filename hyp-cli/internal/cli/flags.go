@@ -31,6 +31,9 @@ type parsedFlags struct {
 	bools    map[string]bool
 	provided map[string]bool
 	position []string
+	// singleFaceKindInferrer 是可选的单面类型兜底推断器：仅在显式 --face-kind 与会
+	// --face-kinds 都无法确定类型时调用（如 note write 依据已有笔记的面清单推断）。
+	singleFaceKindInferrer func(faceID string) (string, error)
 }
 
 func newParsedFlags() *parsedFlags {
@@ -207,21 +210,14 @@ func unknownFlagError(flag string, candidates []string) error {
 // suggestFlagName 返回匹配度最高的候选名：精确命中首字母缩写别名优先，
 // 其次是编辑距离不超过 3 的候选；都不匹配时返回空串。
 func suggestFlagName(input string, candidates []string) string {
-	best := ""
-	bestDistance := 4
 	for _, candidate := range candidates {
 		for _, alias := range flagAliases(candidate) {
 			if input == alias {
 				return candidate
 			}
 		}
-		distance := levenshteinDistance(input, candidate)
-		if distance < bestDistance {
-			best = candidate
-			bestDistance = distance
-		}
 	}
-	return best
+	return hypcore.SuggestName(input, candidates)
 }
 
 // flagAliases 生成候选标志的常用缩写：去掉全部连字符的完整形态，
@@ -236,35 +232,6 @@ func flagAliases(name string) []string {
 		aliases = append(aliases, string(first[0])+strings.Join(parts[1:], ""))
 	}
 	return aliases
-}
-
-// levenshteinDistance 计算两个字符串的编辑距离（插入 / 删除 / 替换，按字符计）。
-func levenshteinDistance(a string, b string) int {
-	left := []rune(a)
-	right := []rune(b)
-	if len(left) == 0 {
-		return len(right)
-	}
-	if len(right) == 0 {
-		return len(left)
-	}
-	previous := make([]int, len(right)+1)
-	current := make([]int, len(right)+1)
-	for j := 0; j <= len(right); j++ {
-		previous[j] = j
-	}
-	for i := 1; i <= len(left); i++ {
-		current[0] = i
-		for j := 1; j <= len(right); j++ {
-			cost := 1
-			if left[i-1] == right[j-1] {
-				cost = 0
-			}
-			current[j] = min(current[j-1]+1, previous[j]+1, previous[j-1]+cost)
-		}
-		previous, current = current, previous
-	}
-	return previous[len(right)]
 }
 
 // splitRepeatableList 把可重复标志（且每个值支持逗号分隔）展开为字符串切片。

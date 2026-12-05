@@ -52,14 +52,14 @@ func runListFaces(ctx context.Context, input ExecutionInput) ExecutionOutput {
 		}
 		faceIDs = []string{faceFilter}
 	}
-	infos := make([]faceInfo, 0, len(faceIDs))
+	infos := make([]FaceInfo, 0, len(faceIDs))
 	for _, faceID := range faceIDs {
 		face := manifest.Faces[faceID]
 		settings := face.Settings
 		if settings == nil {
 			settings = map[string]any{}
 		}
-		infos = append(infos, faceInfo{
+		infos = append(infos, FaceInfo{
 			FaceID:   faceID,
 			Kind:     face.Kind,
 			Title:    face.Title,
@@ -87,8 +87,8 @@ func runListFaces(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	return s.succeed(ActionListFaces, renderFaceList(manifest.Title, infos), facts, metadata)
 }
 
-// faceInfo 是只读面清单中的一个面条目。
-type faceInfo struct {
+// FaceInfo 是只读面清单中的一个面条目（导出供 CLI 层读取结构化 data）。
+type FaceInfo struct {
 	FaceID   string         `json:"faceId"`
 	Kind     string         `json:"kind"`
 	Title    string         `json:"title"`
@@ -97,7 +97,7 @@ type faceInfo struct {
 }
 
 // renderFaceList 渲染面清单：逐个面给出标识、类型、标题、文件与当前设置。
-func renderFaceList(noteTitle string, infos []faceInfo) string {
+func renderFaceList(noteTitle string, infos []FaceInfo) string {
 	var builder strings.Builder
 	builder.WriteString("## 面清单\n\n")
 	if noteTitle != "" {
