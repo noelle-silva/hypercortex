@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -379,7 +380,8 @@ func TestExecListActionsText(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
-	for _, fragment := range []string{"hyp exec 支持的动作（共 26 项）", "## note", "read_note", "create_note", "## asset", "upload_assets", "hyp exec <action> --help"} {
+	countLine := fmt.Sprintf("hyp exec 支持的动作（共 %d 项）", len(hypcore.AllActions()))
+	for _, fragment := range []string{countLine, "## note", "read_note", "create_note", "## asset", "upload_assets", "hyp exec <action> --help"} {
 		if !strings.Contains(stdout, fragment) {
 			t.Fatalf("--list-actions missing %q: %q", fragment, stdout)
 		}

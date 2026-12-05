@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
 	"hyp-cli/internal/hypcore"
@@ -14,9 +15,9 @@ import (
 // 与根帮助的命令组顺序一致；未列入的动作按字典序追加在末尾。
 var actionHelpOrder = []string{
 	hypcore.ActionSearchNotes, hypcore.ActionReadNote, hypcore.ActionNoteRelations,
-	hypcore.ActionCreateNote, hypcore.ActionWriteNote, hypcore.ActionPatchFace, hypcore.ActionUpdateNoteMetadata,
-	hypcore.ActionListFaceKinds, hypcore.ActionSaveFaceOrder, hypcore.ActionSaveFaceSettings, hypcore.ActionDeleteFace,
-	hypcore.ActionListVersions, hypcore.ActionReadVersion, hypcore.ActionPublishVersion,
+	hypcore.ActionCreateNote, hypcore.ActionWriteNote, hypcore.ActionPatchFace, "append_note", hypcore.ActionUpdateNoteMetadata,
+	hypcore.ActionListFaceKinds, "list_faces", hypcore.ActionSaveFaceOrder, hypcore.ActionSaveFaceSettings, hypcore.ActionDeleteFace,
+	hypcore.ActionListVersions, hypcore.ActionReadVersion, "diff_versions", hypcore.ActionPublishVersion,
 	hypcore.ActionSearchAssets, hypcore.ActionListAssets, hypcore.ActionUploadAssets, hypcore.ActionUpdateAssetMetadata,
 	hypcore.ActionListFavorites, hypcore.ActionCreateFavoriteFolder, hypcore.ActionUpdateFavoriteFolder,
 	hypcore.ActionAddFavoriteItem, hypcore.ActionRemoveFavoriteItem, hypcore.ActionMoveFavoriteItem,
@@ -27,10 +28,11 @@ var actionHelpOrder = []string{
 var actionCategories = map[string]string{
 	hypcore.ActionSearchNotes: "note", hypcore.ActionReadNote: "note", hypcore.ActionNoteRelations: "note",
 	hypcore.ActionCreateNote: "note", hypcore.ActionWriteNote: "note", hypcore.ActionPatchFace: "note",
-	hypcore.ActionUpdateNoteMetadata: "note",
-	hypcore.ActionListFaceKinds:      "face", hypcore.ActionSaveFaceOrder: "face",
+	"append_note": "note", hypcore.ActionUpdateNoteMetadata: "note",
+	hypcore.ActionListFaceKinds: "face", "list_faces": "face", hypcore.ActionSaveFaceOrder: "face",
 	hypcore.ActionSaveFaceSettings: "face", hypcore.ActionDeleteFace: "face",
-	hypcore.ActionListVersions: "version", hypcore.ActionReadVersion: "version", hypcore.ActionPublishVersion: "version",
+	hypcore.ActionListVersions: "version", hypcore.ActionReadVersion: "version",
+	"diff_versions": "version", hypcore.ActionPublishVersion: "version",
 	hypcore.ActionSearchAssets: "asset", hypcore.ActionListAssets: "asset",
 	hypcore.ActionUploadAssets: "asset", hypcore.ActionUpdateAssetMetadata: "asset",
 	hypcore.ActionListFavorites: "favorite", hypcore.ActionCreateFavoriteFolder: "favorite",
@@ -47,18 +49,21 @@ var actionDescriptions = map[string]string{
 	hypcore.ActionCreateNote:           "新建空笔记（标题、简介、标签、面类型清单）",
 	hypcore.ActionWriteNote:            "整篇写入笔记：一次提交面内容与笔记元数据，未提交的面保持不变",
 	hypcore.ActionPatchFace:            "精确替换某个面里的一段文本，可选替换全部匹配",
+	"append_note":                      "在指定面正文末尾追加内容（自动补换行），无需整篇覆写",
 	hypcore.ActionUpdateNoteMetadata:   "修改笔记元数据（标题 / 简介 / 标签），只改提交的字段",
 	hypcore.ActionListFaceKinds:        "列出可用面类型及其设置声明（键名、类型、默认值与可选项）",
+	"list_faces":                       "只读列出某篇笔记的全部面（含当前设置，绝不改动版本号）",
 	hypcore.ActionSaveFaceOrder:        "调整面顺序（未列出的面自动补齐到末尾）",
 	hypcore.ActionSaveFaceSettings:     "修改某个面的设置：补丁语义，值为 null 表示删除该设置项",
 	hypcore.ActionDeleteFace:           "删除面：默认移入回收站，mode=permanent 永久删除",
 	hypcore.ActionListVersions:         "列出某篇笔记的版本快照（按发布时间倒序）",
 	hypcore.ActionReadVersion:          "读取某个版本快照的正文，与 read_note 同一套续读机制",
+	"diff_versions":                    "对比两个版本快照的逐面差异，输出 unified 风格 diff 与增删行数摘要",
 	hypcore.ActionPublishVersion:       "为笔记当前内容发布一个具名版本快照",
 	hypcore.ActionSearchAssets:         "搜索附件：文本维度、类型、大小、更新时间范围与分页",
 	hypcore.ActionListAssets:           "按修改时间倒序列出附件池，支持 limit/offset 分页",
 	hypcore.ActionUploadAssets:         "上传本机附件，返回附件编号与可直接写入正文的引用标记",
-	hypcore.ActionUpdateAssetMetadata:  "修改附件信息：显示名、备注与标签（全量提交）",
+	hypcore.ActionUpdateAssetMetadata:  "修改附件信息：显示名、备注与标签（增量补丁：未提交字段保留原值）",
 	hypcore.ActionListFavorites:        "查看收藏夹结构与其内容（文件夹树 + 条目）",
 	hypcore.ActionCreateFavoriteFolder: "在指定收藏夹（缺省为根）下新建子收藏夹",
 	hypcore.ActionUpdateFavoriteFolder: "更新收藏夹的标题与说明（只提交要改的字段）",
@@ -106,8 +111,12 @@ var actionArgumentTypes = map[string]string{
 	"faceOrder":         "string[]（至少一个 faceId）",
 	"settings":          "object（值为 null 表示删除该设置项）",
 	"mode":              "string（枚举 trash|permanent，缺省 trash）",
+	"confirm":           "boolean（永久删除确认开关）",
+	"content":           "string（追加的正文内容）",
 	"commitName":        "string（版本提交名）",
 	"versionId":         "string（版本 id）",
+	"from":              "string（起始版本 id）",
+	"to":                "string（目标版本 id）",
 	"files":             "object[]（每项 {path, displayName?}）",
 	"assetId":           "string（附件 id）",
 	"ext":               "string（附件扩展名）",
@@ -125,11 +134,14 @@ var actionRequiredArguments = map[string][]string{
 	hypcore.ActionNoteRelations:        {"noteId"},
 	hypcore.ActionWriteNote:            {"dir", "noteId", "title", "faces"},
 	hypcore.ActionPatchFace:            {"dir", "faceId", "oldString", "newString"},
+	"append_note":                      {"content"},
+	"list_faces":                       {},
 	hypcore.ActionSaveFaceOrder:        {"dir", "faceOrder"},
 	hypcore.ActionSaveFaceSettings:     {"dir", "faceId", "settings"},
 	hypcore.ActionDeleteFace:           {"dir", "faceId"},
 	hypcore.ActionListVersions:         {"dir"},
 	hypcore.ActionReadVersion:          {"dir", "versionId"},
+	"diff_versions":                    {"from", "to"},
 	hypcore.ActionPublishVersion:       {"dir", "commitName"},
 	hypcore.ActionUpdateNoteMetadata:   {"dir"},
 	hypcore.ActionUploadAssets:         {"files"},
@@ -164,31 +176,53 @@ type actionSummary struct {
 	Example           string            `json:"example"`
 }
 
-// orderedActions 返回按业务分类排序的全部动作名：分类顺序取 actionHelpOrder 的首次出现顺序。
+// orderedActions 返回按业务分类排序的全部动作名：分类顺序取 actionHelpOrder 的首次出现顺序，
+// 只保留当前引擎支持的动作（帮助登记可先行于引擎实现）；actionHelpOrder 未登记的动作
+// 按字典序追加在末尾，保证新增动作永远不会从清单里消失。
 func orderedActions() []string {
 	categoryOrder := make([]string, 0, len(actionCategories))
 	seenCategory := map[string]bool{}
 	grouped := map[string][]string{}
+	seenAction := map[string]bool{}
 	for _, action := range actionHelpOrder {
-		category := actionCategories[action]
+		if !isKnownAction(action) || seenAction[action] {
+			continue
+		}
+		seenAction[action] = true
+		category := actionCategory(action)
 		if !seenCategory[category] {
 			seenCategory[category] = true
 			categoryOrder = append(categoryOrder, category)
 		}
 		grouped[category] = append(grouped[category], action)
 	}
-	out := make([]string, 0, len(actionHelpOrder))
+	out := make([]string, 0, len(seenAction))
 	for _, category := range categoryOrder {
 		out = append(out, grouped[category]...)
 	}
-	return out
+	tail := make([]string, 0)
+	for _, action := range hypcore.AllActions() {
+		if !seenAction[action] {
+			tail = append(tail, action)
+		}
+	}
+	sort.Strings(tail)
+	return append(out, tail...)
+}
+
+// actionCategory 返回动作的业务分类；未登记分类的动作归入 other，保证分组标题始终可读。
+func actionCategory(action string) string {
+	if category, ok := actionCategories[action]; ok && category != "" {
+		return category
+	}
+	return "other"
 }
 
 // describeAction 生成单个动作的自省视图：必填 / 可选参数与类型均来自引擎事实源。
 func describeAction(action string) actionSummary {
 	return actionSummary{
 		Name:              action,
-		Category:          actionCategories[action],
+		Category:          actionCategory(action),
 		Description:       actionDescriptions[action],
 		RequiredArguments: requiredActionArguments(action),
 		OptionalArguments: optionalActionArguments(action),
@@ -308,7 +342,7 @@ func unknownActionError(action string) error {
 	return hypcore.Errorf(hypcore.CodeInvalidArgument, "%s", message)
 }
 
-// runExecCommand 提供按原始动作名直接以 JSON 入参调用全部 26 项能力的直通入口，
+// runExecCommand 提供按原始动作名直接以 JSON 入参调用引擎全部能力的直通入口，
 // 方便 AI Agent 或脚本按既有 schema 无缝调用；同时提供动作清单与单动作帮助的自省入口。
 func runExecCommand(ctx context.Context, args []string, ioStreams IO) int {
 	specs := []flagSpec{
@@ -469,7 +503,8 @@ func renderActionHelp(summary actionSummary) string {
 }
 
 func printExecHelp(w io.Writer) {
-	fmt.Fprintf(w, `hyp exec - 按原始动作名以 JSON 入参直通调用全部 26 项能力
+	actions := hypcore.AllActions()
+	fmt.Fprintf(w, `hyp exec - 按原始动作名以 JSON 入参直通调用全部 %d 项能力
 
 用法:
   hyp exec <action> [--input '{"key":"val"}'] [--input-file PATH|-]
@@ -482,5 +517,5 @@ func printExecHelp(w io.Writer) {
 
 提示:
   未知动作会给出编辑距离最近的候选（did you mean）；非法 JSON 会提示引号排查建议。
-`, len(hypcore.AllActions()), strings.Join(hypcore.AllActions(), ", "))
+`, len(actions), len(actions), strings.Join(actions, ", "))
 }

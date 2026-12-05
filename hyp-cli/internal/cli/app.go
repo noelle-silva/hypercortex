@@ -509,7 +509,7 @@ func printRootHelp(w io.Writer) {
   asset     附件管理（search / list / upload / update-meta）
   fav       收藏夹管理（list / create-folder / update-folder / add / remove / move）
   trash     回收站只读查看（list）
-  exec      按原始动作名直接以 JSON 入参调用任意 26 项能力（--list-actions 查看动作清单）
+  exec      按原始动作名直接以 JSON 入参调用任意 %d 项能力（--list-actions 查看动作清单）
 
 全局选项:
   --data-dir <DIR>          覆盖便携数据目录（默认 <exe所在目录>/hyp-data，也可用 HYP_DATA_DIR）
@@ -535,5 +535,5 @@ func printRootHelp(w io.Writer) {
   hyp help <命令组> <子命令>       例如  hyp help note read
   hyp exec <action> --help         查看单个动作的参数说明与 JSON 调用示例
   hyp exec --list-actions          查看全部动作的结构化参数清单
-`, hypcli.Version())
+`, hypcli.Version(), len(hypcore.AllActions()))
 }
