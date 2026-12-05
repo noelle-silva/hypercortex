@@ -49,6 +49,46 @@ func envelopeLine(action string, repoID string, facts []resultFact) string {
 	return strings.Join(parts, " ")
 }
 
+// SplitEnvelope 把结果正文与其末尾的信息条拆开：返回不含信息条的正文与信息条本身；
+// 正文没有信息条时 statusLine 为空串。--json 模式据此剥离 [hyp] 状态尾巴，绝不污染 content。
+func SplitEnvelope(content string) (body string, statusLine string) {
+	trimmed := strings.TrimRight(content, "\n")
+	index := strings.LastIndexByte(trimmed, '\n')
+	lastLine := trimmed
+	if index >= 0 {
+		lastLine = trimmed[index+1:]
+	}
+	if !strings.HasPrefix(lastLine, envelopeTag) {
+		return content, ""
+	}
+	if index < 0 {
+		return "", lastLine
+	}
+	return strings.TrimRight(trimmed[:index], "\n"), lastLine
+}
+
+// AppendFactToEnvelope 给末尾信息条补充一个事实；同名键已存在时不重复追加。
+// 正文没有信息条时追加一行只含该事实的信息条。用于 CLI 层为失败结果补机器可读错误码。
+func AppendFactToEnvelope(content string, key string, value string) string {
+	trimmed := strings.TrimRight(content, "\n")
+	index := strings.LastIndexByte(trimmed, '\n')
+	lastLine := trimmed
+	if index >= 0 {
+		lastLine = trimmed[index+1:]
+	}
+	if !strings.HasPrefix(lastLine, envelopeTag) {
+		envelope := envelopeTag + " " + key + "=" + value
+		if trimmed == "" {
+			return envelope
+		}
+		return trimmed + "\n" + envelope
+	}
+	if strings.Contains(lastLine, " "+key+"=") {
+		return trimmed
+	}
+	return trimmed + " " + key + "=" + value
+}
+
 // composeContent 组合正文与信息条：预算只约束正文，信息条不计入预算、永久完整；
 // 正文按上限截断（优先落在行边界）；返回标志报告正文是否被截断。
 func composeContent(payload string, action string, repoID string, facts []resultFact, maxOutput int) (string, bool) {

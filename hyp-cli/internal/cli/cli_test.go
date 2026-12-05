@@ -164,14 +164,14 @@ func TestPortableConfigAndRepoLifecycleHidesKeys(t *testing.T) {
 		t.Fatalf("repo add work failed: %s", stderr)
 	}
 
-	// 已移除的默认仓库命令与参数必须直接报错。
-	if c, _, _ := runCLI([]string{"repo", "default", "--data-dir", dataDir, "--id", "work"}, ""); c != 1 {
+	// 已移除的默认仓库命令与参数必须直接报错（用法错误统一走分层退出码 2）。
+	if c, _, _ := runCLI([]string{"repo", "default", "--data-dir", dataDir, "--id", "work"}, ""); c != 2 {
 		t.Fatalf("repo default should be rejected, got code=%d", c)
 	}
-	if c, _, _ := runCLI([]string{"config", "set", "--data-dir", dataDir, "--default-repo", "work"}, ""); c != 1 {
+	if c, _, _ := runCLI([]string{"config", "set", "--data-dir", dataDir, "--default-repo", "work"}, ""); c != 2 {
 		t.Fatalf("config set --default-repo should be rejected, got code=%d", c)
 	}
-	if c, _, _ := runCLI([]string{"repo", "add", "--data-dir", dataDir, "--id", "x", "--key", "k", "--default"}, ""); c != 1 {
+	if c, _, _ := runCLI([]string{"repo", "add", "--data-dir", dataDir, "--id", "x", "--key", "k", "--default"}, ""); c != 2 {
 		t.Fatalf("repo add --default should be rejected, got code=%d", c)
 	}
 
@@ -260,9 +260,9 @@ func TestCLINotesFacesVersionsAssetsFavoritesTrashEndToEnd(t *testing.T) {
 		return append([]string{"--data-dir", dataDir, "-r", "notes"}, args...)
 	}
 
-	// 0. 省略 -r/--repo 访问远端命令必须直接快速失败且不发网络请求。
+	// 0. 省略 -r/--repo 访问远端命令必须直接快速失败且不发网络请求（仓库配置类错误走退出码 3）。
 	code, _, errOut := runCLI([]string{"--data-dir", dataDir, "note", "search"}, "")
-	if code != 1 || !strings.Contains(errOut, "code=REPO_REQUIRED") || !strings.Contains(errOut, "notes、work") {
+	if code != 3 || !strings.Contains(errOut, "code=REPO_REQUIRED") || !strings.Contains(errOut, "notes、work") {
 		t.Fatalf("missing repo should fail fast: code=%d err=%q", code, errOut)
 	}
 	if len(m.calls) != 0 {
@@ -443,16 +443,16 @@ func TestCLIExecEscapeHatchAndJSONMode(t *testing.T) {
 		t.Fatalf("parsed = %#v", parsed)
 	}
 
-	// exec 省略 repo 时在 --json 模式下返回 REPO_REQUIRED。
+	// exec 省略 repo 时在 --json 模式下返回 REPO_REQUIRED（退出码 3）。
 	code, stdout, stderr = runCLI([]string{"exec", "list_trash", "--data-dir", dataDir, "--json"}, "")
-	if code != 1 || stderr != "" || !strings.Contains(stdout, `"code": "REPO_REQUIRED"`) {
+	if code != 3 || stderr != "" || !strings.Contains(stdout, `"code": "REPO_REQUIRED"`) {
 		t.Fatalf("exec missing repo => code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 
 	// 失败在 --json 模式下走 stdout 且返回非零退出码，包含机器可读 code。
 	code, stdout, stderr = runCLI([]string{"exec", "read_note", "--data-dir", dataDir, "-r", "notes", "--json", "--input", `{"dir":"Notes/ghost"}`}, "")
-	if code != 1 || stderr != "" {
-		t.Fatalf("expected failure exit 1 with json on stdout: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	if code != 5 || stderr != "" {
+		t.Fatalf("expected failure exit 5 (NOTE_NOT_FOUND) with json on stdout: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 	var failParsed hypcore.ExecutionOutput
 	if err := json.Unmarshal([]byte(stdout), &failParsed); err != nil {
@@ -462,9 +462,9 @@ func TestCLIExecEscapeHatchAndJSONMode(t *testing.T) {
 		t.Fatalf("failParsed = %#v", failParsed)
 	}
 
-	// 未知标志快速失败（非零退出码）。
+	// 未知标志快速失败（用法错误走退出码 2）。
 	code, _, stderr = runCLI([]string{"note", "search", "--data-dir", dataDir, "--bogus", "1"}, "")
-	if code != 1 || !strings.Contains(stderr, "unknown flag") {
+	if code != 2 || !strings.Contains(stderr, "unknown flag") {
 		t.Fatalf("expected unknown flag error: code=%d stderr=%q", code, stderr)
 	}
 }

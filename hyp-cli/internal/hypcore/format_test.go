@@ -60,3 +60,46 @@ func TestComposeContentKeepsEnvelopeCompleteAndBodyWithinBudget(t *testing.T) {
 		}
 	}
 }
+
+// SplitEnvelope 把正文与末尾 [hyp] 信息条拆开：正文绝不残留状态尾巴。
+func TestSplitEnvelopeSeparatesBodyAndStatusLine(t *testing.T) {
+	body, statusLine := SplitEnvelope("## 笔记\n\n正文内容\n[hyp] action=read_note repo=notes lines=2")
+	if body != "## 笔记\n\n正文内容" || statusLine != "[hyp] action=read_note repo=notes lines=2" {
+		t.Fatalf("body = %q, statusLine = %q", body, statusLine)
+	}
+
+	// 只有信息条时正文为空串。
+	body, statusLine = SplitEnvelope("[hyp] action=config_path repo=local")
+	if body != "" || statusLine != "[hyp] action=config_path repo=local" {
+		t.Fatalf("body = %q, statusLine = %q", body, statusLine)
+	}
+
+	// 没有信息条时原样返回正文，状态行为空串。
+	body, statusLine = SplitEnvelope("纯正文\n第二行")
+	if body != "纯正文\n第二行" || statusLine != "" {
+		t.Fatalf("body = %q, statusLine = %q", body, statusLine)
+	}
+}
+
+// AppendFactToEnvelope 给信息条补事实：同名键不重复追加，无信息条时新建一行。
+func TestAppendFactToEnvelopeAddsOrExtendsStatusLine(t *testing.T) {
+	extended := AppendFactToEnvelope("正文\n[hyp] action=read_note", "code", CodeNoteNotFound)
+	if extended != "正文\n[hyp] action=read_note code=NOTE_NOT_FOUND" {
+		t.Fatalf("extended = %q", extended)
+	}
+
+	duplicate := AppendFactToEnvelope("正文\n[hyp] action=read_note code=NOTE_NOT_FOUND", "code", "OTHER")
+	if duplicate != "正文\n[hyp] action=read_note code=NOTE_NOT_FOUND" {
+		t.Fatalf("duplicate = %q", duplicate)
+	}
+
+	created := AppendFactToEnvelope("正文", "code", CodeExecutionFailed)
+	if created != "正文\n[hyp] code=EXECUTION_FAILED" {
+		t.Fatalf("created = %q", created)
+	}
+
+	onlyEnvelope := AppendFactToEnvelope("", "code", CodeExecutionFailed)
+	if onlyEnvelope != "[hyp] code=EXECUTION_FAILED" {
+		t.Fatalf("onlyEnvelope = %q", onlyEnvelope)
+	}
+}
