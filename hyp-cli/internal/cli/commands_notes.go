@@ -557,6 +557,7 @@ func textFlagOrFile(pf *parsedFlags, name string, fileName string, stdin io.Read
 
 // collectFacesArg 汇总面内容参数：--faces JSON / --faces-file，或单面快捷方式
 // --face-kind + --face-id + --content / --content-file；两种方式互斥。
+// 单面快捷方式省略 --face-kind 时按 singleFaceKind 的规则推断类型。
 func collectFacesArg(pf *parsedFlags, stdin io.Reader) ([]any, error) {
 	hasBulk := pf.has("faces") || pf.has("faces-file")
 	hasSingle := pf.has("face-kind") || pf.has("face-id") || pf.has("content") || pf.has("content-file")
@@ -587,10 +588,11 @@ func collectFacesArg(pf *parsedFlags, stdin io.Reader) ([]any, error) {
 	if pf.has("content") && pf.has("content-file") {
 		return nil, fmt.Errorf("cannot specify both --content and --content-file")
 	}
-	entry := map[string]any{}
-	if pf.has("face-kind") {
-		entry["kind"] = pf.str("face-kind")
+	kind, err := singleFaceKind(pf)
+	if err != nil {
+		return nil, err
 	}
+	entry := map[string]any{"kind": kind}
 	if pf.has("face-id") {
 		entry["faceId"] = pf.str("face-id")
 	}
@@ -604,6 +606,31 @@ func collectFacesArg(pf *parsedFlags, stdin io.Reader) ([]any, error) {
 		entry["content"] = text
 	}
 	return []any{entry}, nil
+}
+
+// singleFaceKind 决定单面快捷方式的面类型：显式 --face-kind 优先；
+// 省略时回退 --face-kinds 清单（恰好 1 种时自动采用）；
+// 未传 --face-kinds 时仅当未指定 --face-id 或 --face-id 为 text 才默认 markdown。
+// 其余情况（多种 --face-kinds、或非 text 的 --face-id）快速失败，不做猜测。
+func singleFaceKind(pf *parsedFlags) (string, error) {
+	if pf.has("face-kind") {
+		if kind := strings.TrimSpace(pf.str("face-kind")); kind != "" {
+			return kind, nil
+		}
+	}
+	faceKinds := splitRepeatableList(pf.list("face-kinds"))
+	switch len(faceKinds) {
+	case 1:
+		return faceKinds[0], nil
+	case 0:
+		faceID := strings.TrimSpace(pf.str("face-id"))
+		if faceID == "" || faceID == "text" {
+			return "markdown", nil
+		}
+		return "", fmt.Errorf("--face-id %q requires --face-kind to specify the face type", faceID)
+	default:
+		return "", fmt.Errorf("--face-kinds has multiple kinds (%s); specify the target face type with --face-kind", strings.Join(faceKinds, ","))
+	}
 }
 
 func printNoteHelp(w io.Writer) {
@@ -724,13 +751,15 @@ func printNoteCreateHelp(w io.Writer) {
   --faces <JSON>           面内容数组，条目形如 {"faceId":"text","kind":"markdown","content":"..."}；
                            提供后创建成功会立即写入正文，一步完成
   --faces-file <PATH|->    从文件读取 --faces JSON（"-" 从 stdin）
-  --face-kind <K>          单面快捷方式：面类型（与 --content 搭配）
+  --face-kind <K>          单面快捷方式：面类型；省略时回退 --face-kinds（恰好 1 种则采用），否则默认 markdown
   --face-id <ID>           单面快捷方式：面标识（缺省用该类型的默认面）
   --content <TEXT>         单面正文内容
   --content-file <PATH|->  从文件读取单面正文（"-" 从 stdin）
 
 说明:
   --faces/--faces-file 与单面快捷方式互斥；--title 与 --title-file 互斥。
+  单面快捷方式省略 --face-kind 时：--face-kinds 恰好 1 种则自动采用，未传则默认 markdown；
+  --face-kinds 含多种类型时须用 --face-kind 指明目标面。
   创建成功后若提供了正文，会立即调用 saveFaces 写入；写入失败会如实报告「笔记已创建、正文未写入」。
 
 示例:
@@ -757,7 +786,7 @@ func printNoteWriteHelp(w io.Writer) {
   --face-kinds <k1,k2>     面类型清单（每种面类型最多一个面）
   --faces <JSON>           面内容数组（条目字段仅 faceId / kind / content）
   --faces-file <PATH|->    从文件读取 --faces JSON
-  --face-kind <K>          单面快捷方式：面类型
+  --face-kind <K>          单面快捷方式：面类型；省略时回退 --face-kinds（恰好 1 种则采用），否则默认 markdown
   --face-id <ID>           单面快捷方式：面标识（缺省用该类型的默认面）
   --content <TEXT>         单面正文内容
   --content-file <PATH|->  从文件读取单面正文（"-" 从 stdin）
@@ -765,6 +794,7 @@ func printNoteWriteHelp(w io.Writer) {
 
 说明:
   本动作只更新已有笔记，目录不存在时快速失败（新建请用 create）。
+  单面快捷方式省略 --face-kind 时与 create 同一推断规则。
   省略 title 时沿用原标题；省略 noteId 时沿用清单中的笔记 id。输出会标明标题是否变更。
   未提交的面保持不变。
 
@@ -792,7 +822,7 @@ func printNotePatchFaceHelp(w io.Writer) {
 
 示例:
   hyp note patch-face --dir Notes/2026-12/n1 --face-id text --old "旧" --new "新"
-  hyp note patch-face --note-id n1 --face-id text --old "" --new-file - < patch.txt
+  hyp note patch-face --note-id n1 --face-id text --old "旧段" --new-file - < patch.txt
 `)
 }
 

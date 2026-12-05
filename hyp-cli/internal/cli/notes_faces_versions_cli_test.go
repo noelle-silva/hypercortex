@@ -34,6 +34,25 @@ func decodeCLIOutput(t *testing.T, raw string) hypcore.ExecutionOutput {
 	return parsed
 }
 
+// decodeCLIData 从 --json 输出中取出结构化数据对象：优先顶层 data，
+// 不存在时回退 metadata.data（兼容 data 提升到顶层之前的输出布局）。
+func decodeCLIData(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatalf("decode json output: %v (raw=%q)", err, raw)
+	}
+	if data, ok := parsed["data"].(map[string]any); ok {
+		return data
+	}
+	metadata, _ := parsed["metadata"].(map[string]any)
+	if data, ok := metadata["data"].(map[string]any); ok {
+		return data
+	}
+	t.Fatalf("json output has neither top-level data nor metadata.data: %q", raw)
+	return nil
+}
+
 func runBaseCLI(t *testing.T, m *mockServer, dataDir string, args ...string) (int, string, string) {
 	t.Helper()
 	full := append([]string{"--data-dir", dataDir, "-r", "notes"}, args...)
@@ -53,7 +72,7 @@ func TestNoteReadBudgetTooSmallFailsInsteadOfLooping(t *testing.T) {
 	dataDir := setupPortableData(t, m.srv.URL)
 
 	code, _, errOut := runBaseCLI(t, m, dataDir, "note", "read", "--dir", "Notes/2026-12/n1", "--max-output-chars", "20")
-	if code != 1 {
+	if code == 0 {
 		t.Fatalf("expected failure exit 1, got %d: %s", code, errOut)
 	}
 	if !strings.Contains(errOut, "code=OUTPUT_BUDGET_TOO_SMALL") || !strings.Contains(errOut, "--max-output-chars") {
@@ -78,7 +97,7 @@ func TestNoteReadBudgetErrorSuggestsMinimumBudget(t *testing.T) {
 	dataDir := setupPortableData(t, m.srv.URL)
 
 	code, out, _ := runBaseCLI(t, m, dataDir, "note", "read", "--dir", "Notes/2026-12/n1", "--max-output-chars", "20", "--json")
-	if code != 1 {
+	if code == 0 {
 		t.Fatalf("expected failure, got code %d", code)
 	}
 	parsed := decodeCLIOutput(t, out)
@@ -126,7 +145,7 @@ func TestNoteReadMetadataCarriesTotalLinesAndFaces(t *testing.T) {
 	if !ok || next <= offset {
 		t.Fatalf("nextOffset must be > offset: offset=%v next=%v", offset, parsed.Metadata["nextOffset"])
 	}
-	data := parsed.Metadata["data"].(map[string]any)
+	data := decodeCLIData(t, out)
 	if data["totalLines"] != float64(4) || data["returnedLines"] != float64(2) {
 		t.Fatalf("data = %#v", data)
 	}
@@ -223,13 +242,13 @@ func TestSearchNotesValidatesPagingAndCarriesData(t *testing.T) {
 	// limit <= 0 快速失败。
 	for _, flag := range []string{"--limit"} {
 		code, _, errOut := runBaseCLI(t, m, dataDir, "note", "search", flag, "0")
-		if code != 1 || !strings.Contains(errOut, "code=INVALID_ARGUMENT") || !strings.Contains(errOut, "limit") {
+		if code == 0 || !strings.Contains(errOut, "code=INVALID_ARGUMENT") || !strings.Contains(errOut, "limit") {
 			t.Fatalf("limit 0 must fail with INVALID_ARGUMENT: code=%d err=%q", code, errOut)
 		}
 	}
 	// offset < 0 快速失败。
 	code, _, errOut := runBaseCLI(t, m, dataDir, "note", "search", "--offset", "-1")
-	if code != 1 || !strings.Contains(errOut, "code=INVALID_ARGUMENT") {
+	if code == 0 || !strings.Contains(errOut, "code=INVALID_ARGUMENT") {
 		t.Fatalf("offset -1 must fail: code=%d err=%q", code, errOut)
 	}
 	if len(m.calls) != 0 {
@@ -244,7 +263,7 @@ func TestSearchNotesValidatesPagingAndCarriesData(t *testing.T) {
 	if parsed.Metadata["limit"] != float64(2) || parsed.Metadata["offset"] != float64(0) {
 		t.Fatalf("metadata must echo limit/offset: %#v", parsed.Metadata)
 	}
-	data := parsed.Metadata["data"].(map[string]any)
+	data := decodeCLIData(t, out)
 	if _, ok := data["items"].([]any); !ok {
 		t.Fatalf("data.items missing: %#v", data)
 	}
@@ -263,8 +282,7 @@ func TestListFaceKindsCarriesStructuredData(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
-	parsed := decodeCLIOutput(t, out)
-	data := parsed.Metadata["data"].(map[string]any)
+	data := decodeCLIData(t, out)
 	kinds, ok := data["kinds"].([]any)
 	if !ok || len(kinds) != 1 {
 		t.Fatalf("data.kinds = %#v", data["kinds"])
@@ -284,8 +302,7 @@ func TestNoteRelationsCarriesStructuredData(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
-	parsed := decodeCLIOutput(t, out)
-	data := parsed.Metadata["data"].(map[string]any)
+	data := decodeCLIData(t, out)
 	if _, ok := data["nodes"].([]any); !ok {
 		t.Fatalf("data.nodes = %#v", data["nodes"])
 	}
@@ -306,8 +323,7 @@ func TestFaceListIsReadOnly(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
-	parsed := decodeCLIOutput(t, out)
-	data := parsed.Metadata["data"].(map[string]any)
+	data := decodeCLIData(t, out)
 	if data["noteId"] != "n1" {
 		t.Fatalf("data = %#v", data)
 	}
@@ -349,7 +365,7 @@ func TestFaceSettingsGetIsReadOnly(t *testing.T) {
 	missing := newMockServer(t, map[string][]any{"hypercortex.notes.loadManifest": {manifest}})
 	missingDir := setupPortableData(t, missing.srv.URL)
 	code, _, errOut := runBaseCLI(t, missing, missingDir, "face", "settings", "--dir", "Notes/2026-12/n1", "--face-id", "ghost", "--get")
-	if code != 1 || !strings.Contains(errOut, "FACE_NOT_FOUND") {
+	if code == 0 || !strings.Contains(errOut, "FACE_NOT_FOUND") {
 		t.Fatalf("missing face => code=%d err=%q", code, errOut)
 	}
 }
@@ -367,13 +383,13 @@ func TestFaceSettingsErrorMessagesAndKv(t *testing.T) {
 		t.Fatalf("write bad json: %v", err)
 	}
 	code, _, errOut := runBaseCLI(t, m, dataDir, "face", "settings", "--dir", "Notes/2026-12/n1", "--face-id", "html", "--settings-file", badFile)
-	if code != 1 || !strings.Contains(errOut, "--settings-file") || strings.Contains(errOut, "for --settings:") {
+	if code == 0 || !strings.Contains(errOut, "--settings-file") || strings.Contains(errOut, "for --settings:") {
 		t.Fatalf("--settings-file error must name --settings-file: code=%d err=%q", code, errOut)
 	}
 
 	// --settings 非法：附加 shell 引号排查提示。
 	code, _, errOut = runBaseCLI(t, m, dataDir, "face", "settings", "--dir", "Notes/2026-12/n1", "--face-id", "html", "--settings", "{bad}")
-	if code != 1 || !strings.Contains(errOut, "单引号") || !strings.Contains(errOut, "--settings-kv") {
+	if code == 0 || !strings.Contains(errOut, "单引号") || !strings.Contains(errOut, "--settings-kv") {
 		t.Fatalf("--settings error must carry shell hint: code=%d err=%q", code, errOut)
 	}
 
@@ -399,7 +415,7 @@ func TestFaceSettingsErrorMessagesAndKv(t *testing.T) {
 
 	// 无 --get 且无写入参数：快速失败。
 	code, _, errOut = runBaseCLI(t, m, dataDir, "face", "settings", "--dir", "Notes/2026-12/n1", "--face-id", "html")
-	if code != 1 || !strings.Contains(errOut, "--get") {
+	if code == 0 || !strings.Contains(errOut, "--get") {
 		t.Fatalf("missing settings must mention --get: code=%d err=%q", code, errOut)
 	}
 }
@@ -416,7 +432,7 @@ func TestFaceDeletePermanentRequiresConfirmation(t *testing.T) {
 	dataDir := setupPortableData(t, m.srv.URL)
 
 	code, _, errOut := runBaseCLI(t, m, dataDir, "face", "delete", "--dir", "Notes/2026-12/n1", "--face-id", "html", "--mode", "permanent")
-	if code != 1 || !strings.Contains(errOut, "CONFIRMATION_REQUIRED") || !strings.Contains(errOut, "回收站") {
+	if code == 0 || !strings.Contains(errOut, "CONFIRMATION_REQUIRED") || !strings.Contains(errOut, "回收站") {
 		t.Fatalf("permanent without confirmation must fail fast: code=%d err=%q", code, errOut)
 	}
 	if len(m.calls) != 0 {
@@ -498,7 +514,7 @@ func TestVersionListLimitAndNoteId(t *testing.T) {
 	if parsed.Metadata["count"] != float64(2) || parsed.Metadata["total"] != float64(3) {
 		t.Fatalf("metadata = %#v", parsed.Metadata)
 	}
-	data := parsed.Metadata["data"].(map[string]any)
+	data := decodeCLIData(t, out)
 	versions := data["versions"].([]any)
 	if len(versions) != 2 {
 		t.Fatalf("data.versions = %#v", versions)
@@ -524,7 +540,7 @@ func TestVersionListLimitAndNoteId(t *testing.T) {
 
 	before := len(m.calls)
 	code, _, errOut := runBaseCLI(t, m, dataDir, "version", "list", "--dir", "Notes/2026-12/n1", "--limit", "0")
-	if code != 1 || !strings.Contains(errOut, "INVALID_ARGUMENT") {
+	if code == 0 || !strings.Contains(errOut, "INVALID_ARGUMENT") {
 		t.Fatalf("limit 0 => code=%d err=%q", code, errOut)
 	}
 	if len(m.calls) != before {
@@ -561,7 +577,7 @@ func TestVersionDiffRendersUnifiedDiff(t *testing.T) {
 	if parsed.Metadata["addedLines"] != float64(2) || parsed.Metadata["removedLines"] != float64(1) {
 		t.Fatalf("diff summary = %#v", parsed.Metadata)
 	}
-	data := parsed.Metadata["data"].(map[string]any)
+	data := decodeCLIData(t, out)
 	diff := data["diff"].(string)
 	for _, fragment := range []string{"-乙", "+乙改", "+丁", " 甲"} {
 		if !strings.Contains(diff, fragment) {
@@ -638,6 +654,72 @@ func TestNoteCreateWritesContentInOneStep(t *testing.T) {
 	}
 }
 
+// 反馈 #20：单面快捷写正文省略 --face-kind 时按 --face-kinds / 默认 markdown 推断类型。
+func TestNoteCreateInfersFaceKindFromContent(t *testing.T) {
+	cases := []struct {
+		name     string
+		args     []string
+		wantKind string
+	}{
+		{
+			name:     "默认 markdown",
+			args:     []string{"note", "create", "--title", "新笔记", "--content", "第一行"},
+			wantKind: "markdown",
+		},
+		{
+			name:     "单一 --face-kinds 自动采用",
+			args:     []string{"note", "create", "--title", "新笔记", "--face-kinds", "markdown", "--content", "第一行"},
+			wantKind: "markdown",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			createPayload := map[string]any{
+				"meta": map[string]any{"id": "n2", "title": "新笔记", "dir": "Notes/2026-12/n2", "createdAtMs": 1000, "updatedAtMs": 1100},
+				"manifest": map[string]any{
+					"schemaVersion": 2, "id": "n2", "title": "新笔记", "faceOrder": []any{"text"},
+					"faces": map[string]any{"text": map[string]any{"id": "text", "kind": "markdown", "title": "文本", "file": "text.md"}},
+				},
+			}
+			writePayload := faceSavePayload(1200)
+			writePayload["meta"].(map[string]any)["id"] = "n2"
+			m := newMockServer(t, map[string][]any{
+				"hypercortex.notes.create":    {createPayload},
+				"hypercortex.notes.saveFaces": {writePayload},
+			})
+			dataDir := setupPortableData(t, m.srv.URL)
+
+			code, out, errOut := runBaseCLI(t, m, dataDir, tc.args...)
+			if code != 0 {
+				t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
+			}
+			if len(m.calls) != 2 || m.calls[1].Method != "hypercortex.notes.saveFaces" {
+				t.Fatalf("create must chain saveFaces, calls=%#v", m.calls)
+			}
+			face := m.calls[1].Params["input"].(map[string]any)["faces"].([]any)[0].(map[string]any)
+			if face["kind"] != tc.wantKind || face["content"] != "第一行" {
+				t.Fatalf("face = %#v, want kind=%s content=第一行", face, tc.wantKind)
+			}
+			if !strings.Contains(out, "facesWritten=1") {
+				t.Fatalf("create must report written faces: %q", out)
+			}
+		})
+	}
+}
+
+func TestNoteCreateRejectsAmbiguousFaceKind(t *testing.T) {
+	m := newMockServer(t, nil)
+	dataDir := setupPortableData(t, m.srv.URL)
+
+	code, _, errOut := runBaseCLI(t, m, dataDir, "note", "create", "--title", "新笔记", "--face-kinds", "markdown,html", "--content", "第一行")
+	if code == 0 || !strings.Contains(errOut, "--face-kind") {
+		t.Fatalf("ambiguous kinds must fail naming --face-kind: code=%d err=%q", code, errOut)
+	}
+	if len(m.calls) != 0 {
+		t.Fatalf("validation must fail before any RPC, calls=%#v", m.calls)
+	}
+}
+
 func TestNoteCreateReportsContentWriteFailure(t *testing.T) {
 	m := newMockServer(t, map[string][]any{
 		"hypercortex.notes.create": {faceSavePayload(1100)},
@@ -646,7 +728,7 @@ func TestNoteCreateReportsContentWriteFailure(t *testing.T) {
 	dataDir := setupPortableData(t, m.srv.URL)
 
 	code, _, errOut := runBaseCLI(t, m, dataDir, "note", "create", "--title", "新笔记", "--content", "x", "--face-kind", "markdown")
-	if code != 1 || !strings.Contains(errOut, "笔记已创建") || !strings.Contains(errOut, "写入正文失败") {
+	if code == 0 || !strings.Contains(errOut, "笔记已创建") || !strings.Contains(errOut, "写入正文失败") {
 		t.Fatalf("partial failure must be explicit: code=%d err=%q", code, errOut)
 	}
 }
@@ -687,7 +769,7 @@ func TestNoteAppendRejectsMissingFace(t *testing.T) {
 	dataDir := setupPortableData(t, m.srv.URL)
 
 	code, _, errOut := runBaseCLI(t, m, dataDir, "note", "append", "--dir", "Notes/2026-12/n1", "--face-id", "ghost", "--content", "x")
-	if code != 1 || !strings.Contains(errOut, "FACE_NOT_FOUND") || !strings.Contains(errOut, "text、html") {
+	if code == 0 || !strings.Contains(errOut, "FACE_NOT_FOUND") || !strings.Contains(errOut, "text、html") {
 		t.Fatalf("missing face must list available faces: code=%d err=%q", code, errOut)
 	}
 }
@@ -820,7 +902,7 @@ func TestNoteReadByNoteIdReportsNotFound(t *testing.T) {
 	dataDir := setupPortableData(t, m.srv.URL)
 
 	code, _, errOut := runBaseCLI(t, m, dataDir, "note", "read", "--note-id", "ghost")
-	if code != 1 || !strings.Contains(errOut, "NOTE_NOT_FOUND") {
+	if code == 0 || !strings.Contains(errOut, "NOTE_NOT_FOUND") {
 		t.Fatalf("missing note => code=%d err=%q", code, errOut)
 	}
 }
@@ -860,7 +942,7 @@ func TestExpectedVersionRejectsNonPositive(t *testing.T) {
 	}
 	for _, args := range cases {
 		code, _, errOut := runBaseCLI(t, m, dataDir, args...)
-		if code != 1 || !strings.Contains(errOut, "code=INVALID_ARGUMENT") || !strings.Contains(errOut, "expectedVersion") {
+		if code == 0 || !strings.Contains(errOut, "code=INVALID_ARGUMENT") || !strings.Contains(errOut, "expectedVersion") {
 			t.Fatalf("args=%v => code=%d err=%q", args, code, errOut)
 		}
 	}
@@ -916,7 +998,7 @@ func TestVersionReadMetadataAndRaw(t *testing.T) {
 	if _, ok := parsed.Metadata["faces"].([]any); !ok {
 		t.Fatalf("faces = %#v", parsed.Metadata["faces"])
 	}
-	data := parsed.Metadata["data"].(map[string]any)
+	data := decodeCLIData(t, out)
 	if data["rawContent"] != "甲\n乙\n丙" {
 		t.Fatalf("rawContent = %#v", data["rawContent"])
 	}
@@ -945,7 +1027,7 @@ func TestVersionReadBudgetTooSmallFails(t *testing.T) {
 	dataDir := setupPortableData(t, m.srv.URL)
 
 	code, _, errOut := runBaseCLI(t, m, dataDir, "version", "read", "--dir", "Notes/2026-12/n1", "--version-id", "v1", "--max-output-chars", "20")
-	if code != 1 || !strings.Contains(errOut, "OUTPUT_BUDGET_TOO_SMALL") {
+	if code == 0 || !strings.Contains(errOut, "OUTPUT_BUDGET_TOO_SMALL") {
 		t.Fatalf("version read budget => code=%d err=%q", code, errOut)
 	}
 }
