@@ -63,7 +63,7 @@ func (svc *service) saveNoteFaces(scope string, raw json.RawMessage, expectedVer
 			}
 			return nil, err
 		}
-		if err := checkVersionConflict("笔记", expectedVersion, manifest.UpdatedAtMs); err != nil {
+		if err := checkVersionConflict(noteVersionScope, expectedVersion, manifest.UpdatedAtMs); err != nil {
 			return nil, err
 		}
 	}
@@ -262,7 +262,7 @@ func (svc *service) patchNoteFace(scope string, packageDir string, faceID string
 		return nil, err
 	}
 	// 防覆盖保险丝：版本不一致时拒绝写入并回报当前版本。
-	if err := checkVersionConflict("笔记", expectedVersion, doc.UpdatedAtMs); err != nil {
+	if err := checkVersionConflict(noteVersionScope, expectedVersion, doc.UpdatedAtMs); err != nil {
 		return nil, err
 	}
 	content := doc.Content
@@ -301,7 +301,7 @@ func (svc *service) saveNoteFaceOrder(scope string, packageDir string, faceOrder
 	if err != nil {
 		return nil, err
 	}
-	if err := checkVersionConflict("笔记", expectedVersion, manifest.UpdatedAtMs); err != nil {
+	if err := checkVersionConflict(noteVersionScope, expectedVersion, manifest.UpdatedAtMs); err != nil {
 		return nil, err
 	}
 	if err := validateFaceOrderIDs(manifest, faceOrder); err != nil {
@@ -330,7 +330,7 @@ func (svc *service) saveNoteFaceSettings(scope string, packageDir string, faceID
 	if err != nil {
 		return nil, err
 	}
-	if err := checkVersionConflict("笔记", expectedVersion, manifest.UpdatedAtMs); err != nil {
+	if err := checkVersionConflict(noteVersionScope, expectedVersion, manifest.UpdatedAtMs); err != nil {
 		return nil, err
 	}
 	id := strings.TrimSpace(faceID)

@@ -318,6 +318,46 @@ func TestSaveNoteFaceOrderNormalizesAndKeepsAllFaces(t *testing.T) {
 	}
 }
 
+// 面顺序中的未知标识必须用反引号包裹，与已有面清单明确区分；把多个面标识用全角分隔符
+// 拼成一个字符串时，错误额外提示改用半角逗号。
+func TestSaveNoteFaceOrderRejectsFullWidthSeparatorID(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	created, err := svc.saveNoteFaces(testRepoID(t, svc), mustJSONRaw(t, map[string]any{
+		"id":    "face-order-full-width-1",
+		"title": "全角分隔符",
+		"faces": []map[string]any{
+			{"faceId": "text", "kind": "markdown", "content": ""},
+			{"faceId": "html", "kind": "html", "content": "<div></div>"},
+		},
+	}), nil)
+	if err != nil {
+		t.Fatalf("create note failed: %v", err)
+	}
+	packageDir := created.(map[string]any)["meta"].(noteMeta).Dir
+
+	_, err = svc.saveNoteFaceOrder(testRepoID(t, svc), packageDir, []string{"html、text"}, nil)
+	if err == nil {
+		t.Fatal("full-width separator face order must be rejected")
+	}
+	if code := errorCodeOf(err); code != codeFaceNotFound {
+		t.Fatalf("full-width separator code = %q, want %q (err: %v)", code, codeFaceNotFound, err)
+	}
+	message := err.Error()
+	// 非法单一标识被反引号包裹：不会与「已有面：html、text」混为一谈。
+	if !strings.Contains(message, "`html、text`") {
+		t.Fatalf("unknown id must be backtick-quoted: %v", err)
+	}
+	if !strings.Contains(message, "当前笔记已有面：html、text") {
+		t.Fatalf("existing faces must remain listed: %v", err)
+	}
+	if !strings.Contains(message, "含全角分隔符，请改用半角逗号 , 分隔") {
+		t.Fatalf("error must hint full-width separator: %v", err)
+	}
+}
+
 // 全量覆盖写的防覆盖保险丝：与 patch 共用同一版本语义——期望版本不一致时拒绝写入并回报当前版本，
 // 一致时写入成功且结果携带新版本，可闭环用于下一次写入。
 func TestSaveNoteFacesExpectedVersionGuard(t *testing.T) {

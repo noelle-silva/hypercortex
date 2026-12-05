@@ -49,7 +49,7 @@ func (svc *service) queryRefRelations(scope string, noteID string, radius int, d
 	switch dir {
 	case "both", "outgoing", "incoming":
 	default:
-		return refRelationResult{}, fmt.Errorf("未知关系方向：%s（可选 both/outgoing/incoming）", direction)
+		return refRelationResult{}, coded(codeUnknownRelationDirection, "未知关系方向：%s（可选 both/outgoing/incoming）", direction)
 	}
 
 	noteIdx, err := svc.loadNoteIndex(scope)

@@ -190,8 +190,15 @@ func TestQueryRefRelationsSelfReferenceIsolatedAndInvalid(t *testing.T) {
 		Edges: []refRelationEdge{{FromNoteID: "e", FromFaceID: "text", ToNoteID: "f"}},
 	})
 
-	if _, err := svc.queryRefRelations(scope, "a", 1, "sideways"); err == nil {
+	_, err = svc.queryRefRelations(scope, "a", 1, "sideways")
+	if err == nil {
 		t.Fatal("unknown direction must be rejected")
+	}
+	if code := errorCodeOf(err); code != codeUnknownRelationDirection {
+		t.Fatalf("unknown direction code = %q, want %q (err: %v)", code, codeUnknownRelationDirection, err)
+	}
+	if !containsAll(err.Error(), "未知关系方向：sideways", "both/outgoing/incoming") {
+		t.Fatalf("unknown direction message lost its guidance: %v", err)
 	}
 	if _, err := svc.queryRefRelations(scope, "   ", 1, "both"); err == nil {
 		t.Fatal("blank noteId must be rejected")

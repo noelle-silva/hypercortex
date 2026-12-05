@@ -204,9 +204,10 @@ func (svc *service) validateFavoriteTarget(scope string, doc favoritesDoc, sourc
 	return nil
 }
 
-// guardFavoriteVersion 是收藏夹写入的统一版本保险丝：显式提供期望版本时必须与文档版本一致。
+// guardFavoriteVersion 是收藏夹写入的统一版本保险丝：显式提供期望版本时必须与
+// 收藏夹文档顶层 updatedAtMs（data.updatedAtMs）一致，而非单个收藏夹的 updatedAtMs。
 func guardFavoriteVersion(doc favoritesDoc, expectedVersion *float64) error {
-	return checkVersionConflict("收藏夹", expectedVersion, doc.UpdatedAtMs)
+	return checkVersionConflict(favoriteVersionScope, expectedVersion, doc.UpdatedAtMs)
 }
 
 // normalizeFavoriteItemKind 归一收藏条目类型；未知类型快速失败。

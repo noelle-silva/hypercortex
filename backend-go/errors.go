@@ -30,6 +30,8 @@ const (
 	codePathEscape         = "PATH_ESCAPE"
 	codeFolderNotFound     = "FOLDER_NOT_FOUND"
 	codeNoteNotFound       = "NOTE_NOT_FOUND"
+	// codeUnknownRelationDirection 标识引用关系查询的方向参数非法。
+	codeUnknownRelationDirection = "UNKNOWN_RELATION_DIRECTION"
 )
 
 // codedError 是带错误码的领域错误：Error 只给可读文案，码由出口单独提取。

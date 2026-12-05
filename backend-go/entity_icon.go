@@ -269,7 +269,7 @@ func (svc *service) updateNoteIcon(scope string, raw json.RawMessage, expectedVe
 	if err != nil {
 		return nil, err
 	}
-	if err := checkVersionConflict("笔记", expectedVersion, manifest.UpdatedAtMs); err != nil {
+	if err := checkVersionConflict(noteVersionScope, expectedVersion, manifest.UpdatedAtMs); err != nil {
 		return nil, err
 	}
 	iconInput, _ := input["icon"].(map[string]any)
