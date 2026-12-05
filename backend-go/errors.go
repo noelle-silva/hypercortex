@@ -14,13 +14,19 @@ import (
 
 // 机器可读错误码：文案可改，码不变，供调用方程序化区分错误类型。
 const (
-	codeVersionConflict   = "VERSION_CONFLICT"
-	codeVersionNotFound   = "VERSION_NOT_FOUND"
-	codeUnknownFaceKind   = "UNKNOWN_FACE_KIND"
-	codeDuplicateFavorite = "DUPLICATE_FAVORITE"
-	codePathEscape        = "PATH_ESCAPE"
-	codeFolderNotFound    = "FOLDER_NOT_FOUND"
-	codeNoteNotFound      = "NOTE_NOT_FOUND"
+	codeVersionConflict    = "VERSION_CONFLICT"
+	codeVersionNotFound    = "VERSION_NOT_FOUND"
+	codeAlreadyUpToDate    = "ALREADY_UP_TO_DATE"
+	codeUnknownFaceKind    = "UNKNOWN_FACE_KIND"
+	codeDuplicateFaceKind  = "DUPLICATE_FACE_KIND"
+	codeFaceNotFound       = "FACE_NOT_FOUND"
+	codeUnknownFaceSetting = "UNKNOWN_FACE_SETTING"
+	codeInvalidFaceSetting = "INVALID_FACE_SETTING"
+	codeDuplicateFavorite  = "DUPLICATE_FAVORITE"
+	codeAssetNotFound      = "ASSET_NOT_FOUND"
+	codePathEscape         = "PATH_ESCAPE"
+	codeFolderNotFound     = "FOLDER_NOT_FOUND"
+	codeNoteNotFound       = "NOTE_NOT_FOUND"
 )
 
 // codedError 是带错误码的领域错误：Error 只给可读文案，码由出口单独提取。

@@ -10,7 +10,7 @@ import (
 // updateNoteMetadata 增量更新笔记级元数据：只改提交的字段（标题/简介/标签），
 // 缺失字段沿用旧值；expectedVersion 与保存接口共用同一防覆盖保险丝语义。
 // 这是笔记元数据的唯一独立写入通道：不触碰任何面内容与资源清单。
-func (svc *service) updateNoteMetadata(scope string, packageDir string, raw json.RawMessage, expectedVersion float64) (any, error) {
+func (svc *service) updateNoteMetadata(scope string, packageDir string, raw json.RawMessage, expectedVersion *float64) (any, error) {
 	dir := strings.TrimSpace(packageDir)
 	if dir == "" {
 		return nil, errors.New("缺少笔记目录")

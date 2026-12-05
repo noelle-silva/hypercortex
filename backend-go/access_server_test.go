@@ -40,6 +40,13 @@ func postAccessRPC(t *testing.T, port int, key string, body string) *http.Respon
 
 func decodeAccessResponse(t *testing.T, response *http.Response) (bool, string, json.RawMessage) {
 	t.Helper()
+	ok, message, _, result := decodeAccessEnvelope(t, response)
+	return ok, message, result
+}
+
+// decodeAccessEnvelope 解析外部访问响应信封，额外返回机器可读错误码。
+func decodeAccessEnvelope(t *testing.T, response *http.Response) (bool, string, string, json.RawMessage) {
+	t.Helper()
 	defer response.Body.Close()
 	var envelope struct {
 		OK     bool            `json:"ok"`
@@ -50,10 +57,12 @@ func decodeAccessResponse(t *testing.T, response *http.Response) (bool, string, 
 		t.Fatalf("decode response failed: %v", err)
 	}
 	message := ""
+	code := ""
 	if envelope.Error != nil {
 		message = strings.TrimSpace(asString(envelope.Error["message"]))
+		code = strings.TrimSpace(asString(envelope.Error["code"]))
 	}
-	return envelope.OK, message, envelope.Result
+	return envelope.OK, message, code, envelope.Result
 }
 
 func TestAccessServerRejectsMissingOrInvalidKey(t *testing.T) {
@@ -217,7 +226,7 @@ func TestAccessServerDistinguishesMissingVersionFromMissingNote(t *testing.T) {
 		"id":    "20260930000000001",
 		"title": "版本区分",
 		"faces": []map[string]any{{"faceId": "text", "kind": "markdown", "content": "正文"}},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save note failed: %v", err)
 	}
@@ -303,7 +312,7 @@ func TestAccessServerFaceSettingsNoOpKeepsVersion(t *testing.T) {
 		"id":    "20260930000000002",
 		"title": "空操作出口",
 		"faces": []map[string]any{{"faceId": "html", "kind": "html", "content": "<div>x</div>"}},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save note failed: %v", err)
 	}
@@ -346,6 +355,82 @@ func TestAccessServerFaceSettingsNoOpKeepsVersion(t *testing.T) {
 	}
 	if after.UpdatedAtMs != before.UpdatedAtMs {
 		t.Fatalf("version advanced by no-op: %v -> %v", before.UpdatedAtMs, after.UpdatedAtMs)
+	}
+}
+
+// 机器可读错误码经外部访问出口透传到 JSON 错误信封：调用方无需解析文案即可区分失败类型。
+func TestAccessServerErrorEnvelopeCarriesCodes(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatalf("ensureRoots failed: %v", err)
+	}
+	scope := testRepoID(t, svc)
+	created, err := svc.saveNoteFaces(scope, mustJSONRaw(t, map[string]any{
+		"id":    "20260930000000003",
+		"title": "错误码出口",
+		"faces": []map[string]any{{"faceId": "html", "kind": "html", "content": "<div>x</div>"}},
+	}), nil)
+	if err != nil {
+		t.Fatalf("save note failed: %v", err)
+	}
+	dir := created.(map[string]any)["meta"].(noteMeta).Dir
+	key, err := svc.createExternalAccessKey(scope, "测试密钥")
+	if err != nil {
+		t.Fatalf("createExternalAccessKey failed: %v", err)
+	}
+	port, err := svc.accessServer.listen(0)
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "version conflict",
+			body: `{"method":"hypercortex.notes.saveFaces","params":{"expectedVersion":0,"input":{"id":"20260930000000003","packageDir":"` + dir + `","title":"x","faces":[{"faceId":"html","kind":"html","content":"<div>y</div>"}]}}}`,
+			want: codeVersionConflict,
+		},
+		{
+			name: "unknown face setting",
+			body: `{"method":"hypercortex.notes.saveFaceSettings","params":{"packageDir":"` + dir + `","faceId":"html","settings":{"nope":1}}}`,
+			want: codeUnknownFaceSetting,
+		},
+		{
+			name: "invalid face setting",
+			body: `{"method":"hypercortex.notes.saveFaceSettings","params":{"packageDir":"` + dir + `","faceId":"html","settings":{"fixedScale":5}}}`,
+			want: codeInvalidFaceSetting,
+		},
+		{
+			name: "unknown face kind filter",
+			body: `{"method":"hypercortex.search.query","params":{"faceKinds":["notakind"]}}`,
+			want: codeUnknownFaceKind,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			response := postAccessRPC(t, port, key.Keys[0].Key, tc.body)
+			ok, message, code, _ := decodeAccessEnvelope(t, response)
+			if ok {
+				t.Fatalf("request unexpectedly succeeded")
+			}
+			if code != tc.want {
+				t.Fatalf("code = %q, want %q (message: %s)", code, tc.want, message)
+			}
+		})
+	}
+
+	// 版本未变的重复发布：ALREADY_UP_TO_DATE 同样透传。
+	if _, err := svc.publishNoteVersion(scope, dir, "首次发布"); err != nil {
+		t.Fatalf("publish failed: %v", err)
+	}
+	body := `{"method":"hypercortex.notes.versions.publish","params":{"packageDir":"` + dir + `","commitName":"重复发布"}}`
+	response := postAccessRPC(t, port, key.Keys[0].Key, body)
+	ok, message, code, _ := decodeAccessEnvelope(t, response)
+	if ok || code != codeAlreadyUpToDate {
+		t.Fatalf("duplicate publish code = %q, want %q (message: %s)", code, codeAlreadyUpToDate, message)
 	}
 }
 

@@ -44,21 +44,22 @@ func faceContentsFromAny(value any) ([]noteFaceContentInput, error) {
 }
 
 // saveNoteFaces 一次保存整篇笔记的所有面内容与笔记级元数据（Q24）。
-// expectedVersion 为防覆盖保险丝：非零时必须与笔记当前版本一致才允许写入，不一致说明读取后
-// 笔记已被其他修改更新，直接拒绝并回报当前版本；写入成功后结果显式携带新版本标记。
+// expectedVersion 为防覆盖保险丝：显式提供时必须与笔记当前版本一致才允许写入，不一致说明读取后
+// 笔记已被其他修改更新，直接拒绝并回报当前版本；未提供时不启用保险丝（新建笔记的常规路径）。
+// 写入成功后结果显式携带新版本标记。
 // 提交的面内容全部写盘成功后再写 manifest、更新笔记索引并刷新派生索引，
 // 不使用多面逐次保存，避免出现“部分面已保存”的中间状态。
-func (svc *service) saveNoteFaces(scope string, raw json.RawMessage, expectedVersion float64) (any, error) {
+func (svc *service) saveNoteFaces(scope string, raw json.RawMessage, expectedVersion *float64) (any, error) {
 	input := map[string]any{}
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return nil, err
 	}
-	if expectedVersion > 0 {
+	if expectedVersion != nil {
 		packageDir := strings.TrimSpace(asString(input["packageDir"]))
 		manifest, err := svc.loadNoteManifest(scope, packageDir)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("笔记版本不匹配：期望版本 %.0f，但目标笔记不存在", expectedVersion)
+				return nil, coded(codeVersionConflict, "笔记版本不匹配：期望版本 %.0f，但目标笔记不存在", *expectedVersion)
 			}
 			return nil, err
 		}
@@ -142,10 +143,14 @@ func (svc *service) saveNoteFacesInput(scope string, input map[string]any) (any,
 			return nil, fmt.Errorf("更新笔记索引失败：%w", err)
 		}
 	}
-	// 面身份守卫：已存在的面不允许改变类型（在产生磁盘副作用之前快速失败）。
+	// 面身份守卫：已存在的面不允许改变类型，也不允许为同一面类型创建第二个面
+	// （在产生磁盘副作用之前快速失败）。
 	for _, item := range resolved {
 		if existingFace, ok := existing.Faces[item.faceID]; ok && strings.TrimSpace(existingFace.Kind) != "" && existingFace.Kind != item.adapter.Kind {
 			return nil, fmt.Errorf("面 %s 的类型不匹配：现有 %s，提交 %s", item.faceID, existingFace.Kind, item.adapter.Kind)
+		}
+		if existingID := faceIDForKind(existing.Faces, item.adapter.Kind); existingID != "" && existingID != item.faceID {
+			return nil, coded(codeDuplicateFaceKind, "面重名：每篇笔记每种面类型（%s）最多只能有一个面，当前已存在面 %s；如需添加不同视图请改用其他面类型", item.adapter.Kind, existingID)
 		}
 	}
 	faces := existing.Faces
@@ -243,7 +248,7 @@ func attachSaveVersion(saved any) any {
 // expectedVersion 与 saveNoteFaces 共用同一防覆盖保险丝语义：不一致时拒绝写入并回报当前版本；
 // 写入成功后结果显式携带新版本标记。
 // 前端仍使用 saveFaces 的全量覆盖语义，本接口专供工具或其他调用者做安全的增量修改。
-func (svc *service) patchNoteFace(scope string, packageDir string, faceID string, oldString string, newString string, replaceAll bool, expectedVersion float64) (any, error) {
+func (svc *service) patchNoteFace(scope string, packageDir string, faceID string, oldString string, newString string, replaceAll bool, expectedVersion *float64) (any, error) {
 	dir := strings.TrimSpace(packageDir)
 	face := strings.TrimSpace(faceID)
 	if dir == "" || face == "" {
@@ -291,12 +296,15 @@ func (svc *service) patchNoteFace(scope string, packageDir string, faceID string
 // 只接受笔记内已存在的面，未列出的面由规范化逻辑补齐，任何面都不会因排序而丢失。
 // expectedVersion 与保存接口共用同一防覆盖保险丝语义：不一致时拒绝写入并回报当前版本；
 // 写入成功后结果显式携带新版本标记。
-func (svc *service) saveNoteFaceOrder(scope string, packageDir string, faceOrder []string, expectedVersion float64) (any, error) {
+func (svc *service) saveNoteFaceOrder(scope string, packageDir string, faceOrder []string, expectedVersion *float64) (any, error) {
 	manifest, err := svc.loadNoteManifest(scope, packageDir)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkVersionConflict("笔记", expectedVersion, manifest.UpdatedAtMs); err != nil {
+		return nil, err
+	}
+	if err := validateFaceOrderIDs(manifest, faceOrder); err != nil {
 		return nil, err
 	}
 	manifest.FaceOrder = faceOrder
@@ -317,7 +325,7 @@ func (svc *service) saveNoteFaceOrder(scope string, packageDir string, faceOrder
 // 这是笔记包内面设置的唯一写入通道，优先级解析由前端统一机制负责。
 // expectedVersion 与保存接口共用同一防覆盖保险丝语义：不一致时拒绝写入并回报当前版本；
 // 写入成功后结果显式携带新版本标记。
-func (svc *service) saveNoteFaceSettings(scope string, packageDir string, faceID string, rawSettings json.RawMessage, expectedVersion float64) (any, error) {
+func (svc *service) saveNoteFaceSettings(scope string, packageDir string, faceID string, rawSettings json.RawMessage, expectedVersion *float64) (any, error) {
 	manifest, err := svc.loadNoteManifest(scope, packageDir)
 	if err != nil {
 		return nil, err
@@ -332,41 +340,38 @@ func (svc *service) saveNoteFaceSettings(scope string, packageDir string, faceID
 	}
 	patch := map[string]any{}
 	if len(rawSettings) > 0 && string(rawSettings) != "null" {
-		if err := json.Unmarshal(rawSettings, &patch); err != nil {
+		rawPatch := map[string]any{}
+		if err := json.Unmarshal(rawSettings, &rawPatch); err != nil {
 			return nil, err
 		}
+		// 键统一修剪空白后再校验与合并：校验与生效使用同一份归一后的补丁。
+		for key, value := range rawPatch {
+			if key = strings.TrimSpace(key); key != "" {
+				patch[key] = value
+			}
+		}
+	}
+	adapter, err := faceplugin.Require(face.Kind)
+	if err != nil {
+		return nil, coded(codeUnknownFaceKind, "未知笔记面类型：%s", face.Kind)
+	}
+	// 补丁先按面协议声明校验：未知键、类型不符、枚举非法、数值越界各自给出准确原因，
+	// 绝不把「写了但没生效」当作成功。
+	if err := validateFaceSettingsPatch(adapter, patch); err != nil {
+		return nil, err
 	}
 	settings := map[string]any{}
 	for key, value := range face.Settings {
 		settings[key] = value
 	}
 	for key, value := range patch {
-		key = strings.TrimSpace(key)
-		if key == "" {
-			continue
-		}
 		if value == nil {
 			delete(settings, key)
 			continue
 		}
 		settings[key] = value
 	}
-	adapter, err := faceplugin.Require(face.Kind)
-	if err != nil {
-		return nil, coded(codeUnknownFaceKind, "未知笔记面类型：%s", face.Kind)
-	}
 	normalized := adapter.NormalizeSettings(settings)
-	// 未生效校验：补丁里显式提供的非空设置项必须被面协议接受；
-	// 被协议静默丢弃的键快速失败，绝不留下「写了但没生效」的假成功。
-	for key, value := range patch {
-		key = strings.TrimSpace(key)
-		if key == "" || value == nil {
-			continue
-		}
-		if _, ok := normalized[key]; !ok {
-			return nil, fmt.Errorf("面设置项 %s 不被 %s 面支持（可用设置项见该面类型的设置声明）", key, face.Kind)
-		}
-	}
 	// 空操作短路：规范化结果与现有设置一致时不写盘、不推进版本，
 	// 让空补丁与重复提交成为真无副作用；设置回显照常给出，可用于探读当前设置。
 	if faceSettingsEqual(face.Settings, normalized) {
@@ -410,6 +415,8 @@ func faceSettingsEqual(left map[string]any, right map[string]any) bool {
 }
 
 // validateUniqueFaceFiles 校验笔记内所有面的落盘文件名唯一，防止两个面互写同一文件。
+// 同一面类型重复创建是触发重名的主因，因此错误以领域语义给出（每种面类型最多一个面），
+// 不把底层磁盘文件名暴露给调用方；两个不同类型共用存储位置同样按面身份冲突报告。
 func validateUniqueFaceFiles(manifest noteManifest) error {
 	seen := map[string]string{}
 	for faceID, face := range manifest.Faces {
@@ -417,10 +424,19 @@ func validateUniqueFaceFiles(manifest noteManifest) error {
 		if file == "" {
 			continue
 		}
-		if owner, exists := seen[file]; exists && owner != faceID {
-			return fmt.Errorf("面文件重名：%s 同时被面 %s 与 %s 使用", file, owner, faceID)
+		owner, exists := seen[file]
+		if !exists {
+			seen[file] = faceID
+			continue
 		}
-		seen[file] = faceID
+		if owner == faceID {
+			continue
+		}
+		ownerFace := manifest.Faces[owner]
+		if ownerFace.Kind == face.Kind {
+			return coded(codeDuplicateFaceKind, "面重名：每篇笔记每种面类型（%s）最多只能有一个面，当前已存在面 %s；如需添加不同视图请改用其他面类型", face.Kind, owner)
+		}
+		return coded(codeDuplicateFaceKind, "面重名：面 %s（%s）与面 %s（%s）使用了同一个存储位置；每篇笔记每种面类型最多只能有一个面", owner, ownerFace.Kind, faceID, face.Kind)
 	}
 	return nil
 }

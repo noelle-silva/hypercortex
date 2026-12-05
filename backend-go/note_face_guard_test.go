@@ -29,7 +29,7 @@ func TestSaveNoteFacesRejectsMismatchedPackageOwner(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "stolen"},
 		},
-	}), 0)
+	}), nil)
 	if err == nil || !strings.Contains(err.Error(), "归属不匹配") {
 		t.Fatalf("expected ownership rejection, got %v", err)
 	}
@@ -70,7 +70,7 @@ func TestSaveNoteFacesAllowsOwnerMatchedRename(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "new"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("owner-matched rename save failed: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestSaveNoteFacesRejectsFaceKindChange(t *testing.T) {
 		"id":        "guard-kind-1",
 		"title":     "类型守卫",
 		"faceKinds": []string{"markdown", "html"},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("create note failed: %v", err)
 	}
@@ -110,23 +110,24 @@ func TestSaveNoteFacesRejectsFaceKindChange(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "html", "content": "<div>hijack</div>"},
 		},
-	}), 0)
+	}), nil)
 	if err == nil || !strings.Contains(err.Error(), "类型不匹配") {
 		t.Fatalf("expected kind mismatch rejection, got %v", err)
 	}
 }
 
-// P0-4：同一笔记内两个面不得共用同一落盘文件名。
-func TestSaveNoteFacesRejectsDuplicateFaceFiles(t *testing.T) {
+// P0-4：同一笔记内不得存在同 kind 的第二个面：错误以领域语义说明约束，
+// 不把底层磁盘文件名暴露给调用方，并带 DUPLICATE_FACE_KIND 错误码。
+func TestSaveNoteFacesRejectsDuplicateFaceKind(t *testing.T) {
 	svc := newTestService(t)
 	if err := svc.ensureRoots(); err != nil {
 		t.Fatal(err)
 	}
 	created, err := svc.saveNoteFaces(testRepoID(t, svc), mustJSONRaw(t, map[string]any{
 		"id":        "guard-file-1",
-		"title":     "文件重名",
+		"title":     "重复面类型",
 		"faceKinds": []string{"markdown"},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("create note failed: %v", err)
 	}
@@ -135,13 +136,25 @@ func TestSaveNoteFacesRejectsDuplicateFaceFiles(t *testing.T) {
 	_, err = svc.saveNoteFaces(testRepoID(t, svc), mustJSONRaw(t, map[string]any{
 		"id":         "guard-file-1",
 		"packageDir": packageDir,
-		"title":      "文件重名",
+		"title":      "重复面类型",
 		"faces": []map[string]any{
-			{"faceId": "text2", "kind": "markdown", "content": "dup"},
+			{"faceId": "m1", "kind": "markdown", "content": "dup"},
 		},
-	}), 0)
-	if err == nil || !strings.Contains(err.Error(), "重名") {
-		t.Fatalf("expected duplicate file rejection, got %v", err)
+	}), nil)
+	if err == nil {
+		t.Fatal("expected duplicate face kind rejection")
+	}
+	if code := errorCodeOf(err); code != codeDuplicateFaceKind {
+		t.Fatalf("code = %q, want %q (err: %v)", code, codeDuplicateFaceKind, err)
+	}
+	// 领域说明：指明每种面类型最多一个面、已有面 id，且不暴露磁盘文件名。
+	for _, fragment := range []string{"markdown", "最多只能有一个面", "text", "其他面类型"} {
+		if !strings.Contains(err.Error(), fragment) {
+			t.Fatalf("error missing %q: %v", fragment, err)
+		}
+	}
+	if strings.Contains(err.Error(), "text.md") || strings.Contains(err.Error(), "html-view.html") {
+		t.Fatalf("error leaked storage file name: %v", err)
 	}
 }
 
@@ -162,7 +175,7 @@ func TestSaveNoteFacesRejectsCorruptManifest(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "x"},
 		},
-	}), 0)
+	}), nil)
 	if err == nil || !strings.Contains(err.Error(), "读取笔记清单失败") {
 		t.Fatalf("expected corrupt manifest rejection, got %v", err)
 	}
@@ -206,7 +219,7 @@ func TestSaveNoteFacesRollsBackOnWriteFailure(t *testing.T) {
 			{"faceId": "text", "kind": "markdown", "content": "new"},
 			{"faceId": "blocked", "kind": "html", "content": "<div>new</div>"},
 		},
-	}), 0)
+	}), nil)
 	if err == nil {
 		t.Fatal("expected face write failure")
 	}

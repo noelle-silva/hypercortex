@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sort"
 	"strings"
 
 	"fast-window-hypercortex-backend/faceplugin"
@@ -72,4 +73,28 @@ func faceIDForKind(faces map[string]noteFaceManifest, kind string) string {
 		}
 	}
 	return ""
+}
+
+// validateFaceOrderIDs 校验面顺序清单中的每个面标识都存在于当前笔记：未知标识快速失败，
+// 绝不静默丢弃后把顺序重置为默认排序（那会让调用方误以为排序已生效）。
+func validateFaceOrderIDs(manifest noteManifest, faceOrder []string) error {
+	unknown := []string{}
+	known := make([]string, 0, len(manifest.Faces))
+	for id := range manifest.Faces {
+		known = append(known, id)
+	}
+	sort.Strings(known)
+	for _, id := range faceOrder {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := manifest.Faces[id]; !ok {
+			unknown = appendIfMissing(unknown, id)
+		}
+	}
+	if len(unknown) > 0 {
+		return coded(codeFaceNotFound, "面顺序清单包含不存在的面：%s（当前笔记已有面：%s）", strings.Join(unknown, "、"), strings.Join(known, "、"))
+	}
+	return nil
 }

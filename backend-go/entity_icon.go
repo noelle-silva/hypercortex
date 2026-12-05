@@ -14,7 +14,7 @@ import (
 // 种类只有四种：default（不设自定义图标）、library（图标库名称）、image（图片文件引用）、svg（SVG 文本）。
 // 图片的二进制不进入元数据，元数据只记种类与文件引用；SVG 以文本直接存进元数据。
 const (
-	iconsDir     = "Icons"
+	iconsDir      = "Icons"
 	noteAssetsDir = "assets"
 )
 
@@ -256,7 +256,7 @@ func noteMetaFromManifest(manifest noteManifest, packageDir string) noteMeta {
 }
 
 // updateNoteIcon 更新笔记图标：写入笔记包内的图片、清理旧图片、刷新清单与索引。
-func (svc *service) updateNoteIcon(scope string, raw json.RawMessage, expectedVersion float64) (any, error) {
+func (svc *service) updateNoteIcon(scope string, raw json.RawMessage, expectedVersion *float64) (any, error) {
 	input := map[string]any{}
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return nil, err

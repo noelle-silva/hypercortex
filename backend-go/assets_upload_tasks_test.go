@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -262,6 +263,110 @@ func TestUpdateAssetUserMetadataPersistsEditableFields(t *testing.T) {
 	entry := idx.Assets[assetKey(result[0].AssetID, result[0].Ext)]
 	if entry.DisplayName != "Renamed" || entry.Remark != "Important context" || len(entry.Tags) != 2 {
 		t.Fatalf("entry = %#v, want persisted editable metadata", entry)
+	}
+}
+
+// updateMetadata 只传裸 hash 且未传 ext 时，唯一命中附件池中的附件并正常更新；
+// 找不到时给出 ASSET_NOT_FOUND，歧义（同 hash 多扩展名）同样拒绝。
+func TestUpdateAssetUserMetadataAcceptsBareHash(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	scope := testRepoID(t, svc)
+	content := []byte("bare hash metadata")
+	source := filepath.Join(t.TempDir(), "bare.png")
+	if err := os.WriteFile(source, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.runAssetUploadPipeline(scope, []assetUploadFileInput{{Path: source, DisplayName: "Bare"}}, nil)
+	if err != nil {
+		t.Fatalf("upload failed: %v", err)
+	}
+	assetID := result[0].AssetID
+
+	updated, err := svc.updateAssetUserMetadata(scope, assetID, "", []byte(`{"displayName":"裸 Hash 改名"}`))
+	if err != nil {
+		t.Fatalf("update by bare hash failed: %v", err)
+	}
+	if updated.DisplayName != "裸 Hash 改名" || updated.Ext != "png" {
+		t.Fatalf("updated = %#v, want png entry with new display name", updated)
+	}
+
+	_, err = svc.updateAssetUserMetadata(scope, "missinghash", "", []byte(`{"displayName":"x"}`))
+	if err == nil || errorCodeOf(err) != codeAssetNotFound {
+		t.Fatalf("missing bare hash err = %v, want %q", err, codeAssetNotFound)
+	}
+
+	// 同 hash 两个扩展名：裸 hash 有歧义，拒绝并提示携带完整扩展名。
+	ambiguous := assetIndex{Version: assetIndexVersion, Assets: map[string]assetIndexEntry{}}
+	for _, ext := range []string{"jpg", "webp"} {
+		relPath := assetPathForTest(t, svc, "ambigmeta", ext)
+		ambiguous.Assets[assetKey("ambigmeta", ext)] = newAssetMetadata(assetIndexEntry{AssetID: "ambigmeta", Ext: ext, Path: relPath, Kind: "image", Size: 4})
+	}
+	if err := svc.saveAssetIndex(scope, ambiguous); err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.updateAssetUserMetadata(scope, "ambigmeta", "", []byte(`{"displayName":"x"}`))
+	if err == nil || errorCodeOf(err) != codeAssetNotFound || !strings.Contains(err.Error(), "不明确") {
+		t.Fatalf("ambiguous bare hash err = %v, want %q", err, codeAssetNotFound)
+	}
+}
+
+// 内容去重命中已有附件时，显式提交的非空 displayName 必须生效（不静默丢弃）；
+// 未显式提交时沿用已有展示名。
+func TestAssetUploadDedupePreservesExplicitDisplayName(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	scope := testRepoID(t, svc)
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.txt")
+	content := []byte("identical payload")
+	if err := os.WriteFile(first, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.runAssetUploadPipeline(scope, []assetUploadFileInput{{Path: first}}, nil); err != nil {
+		t.Fatalf("first upload failed: %v", err)
+	}
+	assetID := fmt.Sprintf("%x", sha256.Sum256(content))
+	indexedEntry := func() assetIndexEntry {
+		t.Helper()
+		idx, err := svc.ensureAssetIndex(scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return idx.Assets[assetKey(assetID, "txt")]
+	}
+
+	// 首次未显式指定展示名：展示名只有缺省回落值（源文件名），不是用户命名。
+	if got := indexedEntry().DisplayName; got == "" {
+		t.Fatalf("first upload displayName = %q, want fallback source name", got)
+	}
+
+	// 再次上传同一内容并显式指定展示名：必须写入。
+	second := filepath.Join(dir, "second.txt")
+	if err := os.WriteFile(second, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := svc.runAssetUploadPipeline(scope, []assetUploadFileInput{{Path: second, DisplayName: "用户命名"}}, nil)
+	if err != nil {
+		t.Fatalf("second upload failed: %v", err)
+	}
+	if len(refs) != 1 || refs[0].Name != "用户命名" {
+		t.Fatalf("refs = %#v, want explicit display name", refs)
+	}
+	if got := indexedEntry().DisplayName; got != "用户命名" {
+		t.Fatalf("dedupe dropped explicit displayName: %q", got)
+	}
+
+	// 第三次未显式指定：沿用已有展示名，不被缺省回落值覆盖。
+	if _, err := svc.runAssetUploadPipeline(scope, []assetUploadFileInput{{Path: first}}, nil); err != nil {
+		t.Fatalf("third upload failed: %v", err)
+	}
+	if got := indexedEntry().DisplayName; got != "用户命名" {
+		t.Fatalf("dedupe overwrote existing displayName: %q", got)
 	}
 }
 

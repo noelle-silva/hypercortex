@@ -27,7 +27,7 @@ func TestNoteIconLifecycle(t *testing.T) {
 	result, err := svc.updateNoteIcon(scope, mustJSONRaw(t, map[string]any{
 		"packageDir": dir,
 		"icon":       map[string]any{"kind": "library", "name": "Star"},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("set library icon failed: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestNoteIconLifecycle(t *testing.T) {
 	result, err = svc.updateNoteIcon(scope, mustJSONRaw(t, map[string]any{
 		"packageDir": dir,
 		"icon":       map[string]any{"kind": "svg", "svg": svg},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("set svg icon failed: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestNoteIconLifecycle(t *testing.T) {
 	result, err = svc.updateNoteIcon(scope, mustJSONRaw(t, map[string]any{
 		"packageDir": dir,
 		"icon":       map[string]any{"kind": "image", "dataUrl": testPngDataURL},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("set image icon failed: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestNoteIconLifecycle(t *testing.T) {
 	result, err = svc.updateNoteIcon(scope, mustJSONRaw(t, map[string]any{
 		"packageDir": dir,
 		"icon":       map[string]any{"kind": "default"},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("reset note icon failed: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestFolderIconLifecycle(t *testing.T) {
 	}
 	scope := testRepoID(t, svc)
 
-	created, err := svc.createFavoriteFolder(scope, "", "图标夹", "")
+	created, err := svc.createFavoriteFolder(scope, "", "图标夹", "", "", nil)
 	if err != nil {
 		t.Fatalf("create folder failed: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestNoteIconFollowsTrash(t *testing.T) {
 	if _, err := svc.updateNoteIcon(scope, mustJSONRaw(t, map[string]any{
 		"packageDir": meta.Dir,
 		"icon":       map[string]any{"kind": "image", "dataUrl": testPngDataURL},
-	}), 0); err != nil {
+	}), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.moveNoteToTrash(scope, mustJSONRaw(t, meta), nil); err != nil {
@@ -252,7 +252,7 @@ func TestFolderIconFollowsTrash(t *testing.T) {
 	}
 	scope := testRepoID(t, svc)
 
-	created, err := svc.createFavoriteFolder(scope, "", "带图标夹", "")
+	created, err := svc.createFavoriteFolder(scope, "", "带图标夹", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
