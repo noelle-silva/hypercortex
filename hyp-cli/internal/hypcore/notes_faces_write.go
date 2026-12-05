@@ -301,6 +301,9 @@ func runPublishVersion(ctx context.Context, input ExecutionInput) ExecutionOutpu
 	if err != nil {
 		return s.fail("parse publish_version request", err, nil)
 	}
+	// 发布前先取历史版本中的同名提交（新版本自身尚未产生，无需排除）：
+	// 发布成功后据此给出重名提示；只读检查失败不影响发布本身，如实记入 metadata。
+	priorDuplicateIDs, duplicateCheckErr := s.duplicateCommitVersionIDs(ctx, dir, "", commitName)
 	raw, err := s.client.call(ctx, "hypercortex.notes.versions.publish", map[string]any{"packageDir": dir, "commitName": commitName})
 	if err != nil {
 		if publishAlreadyUpToDate(err) {
@@ -332,7 +335,44 @@ func runPublishVersion(ctx context.Context, input ExecutionInput) ExecutionOutpu
 		facts = append(facts, numberFact("createdAtMs", summary.CreatedAtMs))
 	}
 	metadata := map[string]any{"dir": dir, "versionId": summary.VersionID, "commitName": summary.CommitName, "skipped": false}
-	return s.succeed(ActionPublishVersion, renderPublishVersion(dir, summary), facts, metadata)
+	content := renderPublishVersion(dir, summary)
+	// 同名提交名提示：发布已成功，仅回显历史版本中的重名情况，绝不改变成功结果。
+	if duplicateCheckErr != nil {
+		content += fmt.Sprintf("- 同名历史版本检查失败：%v\n", duplicateCheckErr)
+		metadata["duplicateCheckError"] = duplicateCheckErr.Error()
+	} else if count := len(priorDuplicateIDs); count > 0 {
+		content += duplicateCommitNameNotice(count, priorDuplicateIDs)
+		facts = append(facts, textFact("duplicateCommitName", "true"), intFact("duplicateCommitCount", count))
+		metadata["duplicateCommitName"] = true
+		metadata["duplicateCommitCount"] = count
+	}
+	return s.succeed(ActionPublishVersion, content, facts, metadata)
+}
+
+// duplicateCommitVersionIDs 返回既有版本历史中与新发布版本同名的历史版本 id（排除新版本自身）。
+// 查询失败不吞错：由调用方如实呈现「检查失败」，发布结果本身保持不变。
+func (s session) duplicateCommitVersionIDs(ctx context.Context, dir string, versionID string, commitName string) ([]string, error) {
+	raw, err := s.client.call(ctx, "hypercortex.notes.versions.list", map[string]any{"packageDir": dir})
+	if err != nil {
+		return nil, err
+	}
+	var all []noteVersionSummary
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0)
+	for _, version := range all {
+		if version.VersionID == versionID || version.CommitName != commitName {
+			continue
+		}
+		ids = append(ids, version.VersionID)
+	}
+	return ids, nil
+}
+
+// duplicateCommitNameNotice 渲染同名历史版本提示行：列出数量与版本 id，并给出可操作的区分建议。
+func duplicateCommitNameNotice(count int, ids []string) string {
+	return fmt.Sprintf("- 同名历史版本：%d 个（%s）——如需区分建议在提交名中加日期/序号\n", count, strings.Join(ids, "、"))
 }
 
 // renderFaceKinds 渲染面类型清单：每个面类型附带其设置声明（键名、类型与默认值），

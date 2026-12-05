@@ -463,8 +463,12 @@ func TestExecuteReadNoteWindowInvariants(t *testing.T) {
 	if !ok || len(faces) != 2 {
 		t.Fatalf("faces = %#v", result.Metadata["faces"])
 	}
-	if !faces[1].Empty || faces[1].StartLine != faces[1].EndLine+1 {
+	// 空面的行区间固定为 0..0（空区间），绝不与后续非空面重叠。
+	if !faces[1].Empty || faces[1].StartLine != 0 || faces[1].EndLine != 0 {
 		t.Fatalf("empty face info = %#v", faces[1])
+	}
+	if faces[0].Empty || faces[0].StartLine != 1 || faces[0].EndLine != 3 {
+		t.Fatalf("body face info = %#v", faces[0])
 	}
 	data := result.Metadata["data"].(map[string]any)
 	if data["rawContent"] != "甲一\n甲二" {
