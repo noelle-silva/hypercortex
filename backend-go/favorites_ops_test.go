@@ -603,7 +603,7 @@ func TestFavoriteOptimisticLockRejectsPreviousVersion(t *testing.T) {
 	if code := errorCodeOf(err); code != codeVersionConflict {
 		t.Fatalf("stale write code = %q, want %q (err: %v)", code, codeVersionConflict, err)
 	}
-	for _, fragment := range []string{formatSettingNumber(firstVersion), formatSettingNumber(secondVersion), "版本不匹配"} {
+	for _, fragment := range []string{formatSettingNumber(firstVersion), formatSettingNumber(secondVersion), "版本不匹配", "收藏夹顶层版本（data.updatedAtMs）"} {
 		if !strings.Contains(err.Error(), fragment) {
 			t.Fatalf("version conflict message missing %q: %v", fragment, err)
 		}

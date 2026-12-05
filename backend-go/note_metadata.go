@@ -30,7 +30,7 @@ func (svc *service) updateNoteMetadata(scope string, packageDir string, raw json
 		return nil, err
 	}
 	// 防覆盖保险丝：版本不一致时拒绝写入并回报当前版本。
-	if err := checkVersionConflict("笔记", expectedVersion, manifest.UpdatedAtMs); err != nil {
+	if err := checkVersionConflict(noteVersionScope, expectedVersion, manifest.UpdatedAtMs); err != nil {
 		return nil, err
 	}
 	changed := false
