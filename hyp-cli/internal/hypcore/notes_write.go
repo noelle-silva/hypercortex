@@ -310,9 +310,6 @@ func runAppendNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if err != nil {
 		return s.fail("parse append_note request", err, nil)
 	}
-	if faceID == "" {
-		faceID = "text"
-	}
 	content, err := rawStringArg(input, "content", true)
 	if err != nil {
 		return s.fail("parse append_note request", err, nil)
@@ -324,6 +321,13 @@ func runAppendNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	manifest, err := s.loadManifest(ctx, dir)
 	if err != nil {
 		return s.fail("append note", err, map[string]any{"dir": dir})
+	}
+	if faceID == "" {
+		// 未指定面时按笔记形态推断目标面：唯一面直接命中；多面优先 text；其余快速失败。
+		faceID, err = inferAppendFaceID(*manifest)
+		if err != nil {
+			return s.fail("append note", err, map[string]any{"dir": dir, "noteId": manifest.ID})
+		}
 	}
 	faceMeta, ok := manifest.Faces[faceID]
 	if !ok {
@@ -375,6 +379,21 @@ func runAppendNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 		"totalLines":    totalLines,
 	}
 	return s.succeed(ActionAppendNote, renderAppendNote(result, dir, faceID, totalLines), facts, metadata)
+}
+
+// inferAppendFaceID 为未指定 faceId 的 append_note 推断目标面：
+//   - 笔记只有一个面时直接命中该面（纯 mindmap / html 笔记无需记 faceId）；
+//   - 多面笔记优先 text 面（历史缺省语义，向后兼容）；
+//   - 其余情形快速失败并列出笔记现有面，绝不猜测写入目标。
+func inferAppendFaceID(manifest noteManifest) (string, error) {
+	faceIDs := orderedFaceIDs(manifest)
+	if len(faceIDs) == 1 {
+		return faceIDs[0], nil
+	}
+	if _, ok := manifest.Faces["text"]; ok {
+		return "text", nil
+	}
+	return "", coded(codeFaceNotFound, "无法推断追加目标面：笔记 %s 没有唯一的默认面，且不含 text 面；请显式指定 faceId（现有面：%s）", firstNonEmpty(manifest.ID, "（未知）"), strings.Join(faceIDs, "、"))
 }
 
 // runUpdateNoteMetadata 改笔记元数据：只改提交的字段（标题 / 简介 / 标签），缺失沿用旧值。

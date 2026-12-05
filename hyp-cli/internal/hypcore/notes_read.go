@@ -181,11 +181,13 @@ func runReadNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 		metadata["updatedAtMs"] = int64(manifest.UpdatedAtMs)
 	}
 	metadata["data"] = map[string]any{
-		"noteId":        manifest.ID,
-		"dir":           dir,
-		"title":         manifest.Title,
-		"description":   manifest.Description,
-		"tags":          nonNilStrings(manifest.Tags),
+		"noteId":      manifest.ID,
+		"dir":         dir,
+		"title":       manifest.Title,
+		"description": manifest.Description,
+		"tags":        nonNilStrings(manifest.Tags),
+		// version 与 updatedAtMs 同源：让全部笔记命令暴露统一口径的 data.version。
+		"version":       int64(manifest.UpdatedAtMs),
 		"updatedAtMs":   int64(manifest.UpdatedAtMs),
 		"totalLines":    total,
 		"offset":        offset,
@@ -220,6 +222,10 @@ func runNoteRelations(ctx context.Context, input ExecutionInput) ExecutionOutput
 	direction, err := stringArg(input, "direction", false)
 	if err != nil {
 		return s.fail("parse note_relations request", err, nil)
+	}
+	direction = strings.ToLower(direction)
+	if direction != "" && direction != "both" && direction != "outgoing" && direction != "incoming" {
+		return s.fail("parse note_relations request", fmt.Errorf("argument \"direction\" must be one of both, outgoing, incoming"), nil)
 	}
 	section, err := stringArg(input, "section", false)
 	if err != nil {
@@ -261,7 +267,7 @@ func runNoteRelations(ctx context.Context, input ExecutionInput) ExecutionOutput
 	setString(params, "direction", direction)
 	raw, err := s.client.call(ctx, "hypercortex.refs.queryRelations", params)
 	if err != nil {
-		return s.fail("query note relations", err, map[string]any{"noteId": noteID})
+		return s.fail("query note relations", classifyRelationError(err), map[string]any{"noteId": noteID})
 	}
 	var result refRelationResult
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -298,6 +304,18 @@ func runNoteRelations(ctx context.Context, input ExecutionInput) ExecutionOutput
 		data["nextOffset"] = nextOffset
 	}
 	return relationsSectionOutput(s, metadata, facts, section, body, returned, offset, nextOffset)
+}
+
+// classifyRelationError 把后端的引用方向校验失败统一归入 INVALID_ARGUMENT（退出码 2）：
+// 后端结构化码优先，稳定中文文案兜底，其余错误（网络、权限等）原样透传。
+func classifyRelationError(err error) error {
+	if errorCode(err) == CodeUnknownRelationDirection {
+		return coded(codeInvalidArgument, "%s；argument \"direction\" must be one of both, outgoing, incoming", err.Error())
+	}
+	if containsAnyText(err.Error(), "不支持的引用方向", "无效的引用方向", "引用方向必须", "unknown relation direction") {
+		return coded(codeInvalidArgument, "%s；argument \"direction\" must be one of both, outgoing, incoming", err.Error())
+	}
+	return err
 }
 
 // effectiveRelationRadius 返回实际生效的地下半径：未指定时按接口缺省 1 跳。
@@ -497,8 +515,8 @@ func textLines(content string) []string {
 	return strings.Split(content, "\n")
 }
 
-// faceWindowInfo 是面在续读行流中的结构化位置：startLine / endLine 为 1 基闭区间，
-// 空面的 endLine 为 startLine-1（空区间）。
+// faceWindowInfo 是面在续读行流中的结构化位置：startLine / endLine 为 1 基闭区间。
+// 空面没有正文行，其行区间显式记为 0..0，绝不与下一个非空面的起始行重叠。
 type faceWindowInfo struct {
 	FaceID    string         `json:"faceId"`
 	Kind      string         `json:"kind"`
@@ -517,13 +535,17 @@ func faceWindowInfos(sections []noteSection) []faceWindowInfo {
 			settings = map[string]any{}
 		}
 		info := faceWindowInfo{
-			FaceID:    firstNonEmpty(section.doc.Face.ID, section.doc.ID),
-			Kind:      section.doc.Face.Kind,
-			Title:     section.doc.Face.Title,
-			Empty:     len(section.lines) == 0,
-			Settings:  settings,
-			StartLine: section.startLine,
-			EndLine:   section.startLine + len(section.lines) - 1,
+			FaceID:   firstNonEmpty(section.doc.Face.ID, section.doc.ID),
+			Kind:     section.doc.Face.Kind,
+			Title:    section.doc.Face.Title,
+			Empty:    len(section.lines) == 0,
+			Settings: settings,
+		}
+		// 空面不占正文行：行区间记为 0..0（空区间），
+		// 非空面保留连续 1 基行号，二者互不重叠。
+		if !info.Empty {
+			info.StartLine = section.startLine
+			info.EndLine = section.startLine + len(section.lines) - 1
 		}
 		out = append(out, info)
 	}

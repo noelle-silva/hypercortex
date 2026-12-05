@@ -23,6 +23,8 @@ const (
 	CodeInvalidFaceSetting      = "INVALID_FACE_SETTING"
 	CodeDuplicateFaceKind       = "DUPLICATE_FACE_KIND"
 	CodeUnknownSearchField      = "UNKNOWN_SEARCH_FIELD"
+	// 引用方向非法：后端与本地同一语义，统一归入 INVALID_ARGUMENT（退出码 2）。
+	CodeUnknownRelationDirection = "UNKNOWN_RELATION_DIRECTION"
 
 	// 精确改字的语义失败（调用方输入无法唯一命中）
 	CodePatchNotUnique = "PATCH_NOT_UNIQUE"
