@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- `v0.4.13` / `hyp-cli v0.2.3`：拒绝 `note write` 空参数空操作（返回 `INVALID_ARGUMENT` / 退出码 2，避免无意义推进 `updatedAtMs` 误伤乐观锁）；附件去重上传响应新增 `reused` 与 `reusedCount` 可观测标识；收藏夹附件操作（`add / remove / move`）传入裸 hash 时回显归一后的完整 `resolvedTargetId`；`note read` 与 `version read` 帮助补充空面 `0..0` 行区间说明。
 - `v0.4.12` / `hyp-cli v0.2.2`：修复空面 `startLine/endLine` 倒序重叠（改为 `0..0`）、`note read` 补齐 `data.version`、`note relations --direction` 统一校验码与退出码 2、`note append` 支持单面自动推断、`version publish` 同名历史快照提示与 `duplicateCommitName`、`face order` 兼容全角分隔符与未知 ID 反引号清晰提示、收藏夹 `VERSION_CONFLICT` 明示重读顶层 `data.updatedAtMs`，并同步顶层 `hyp --help` 与各子命令帮助文档。
 - `v0.4.11` / `hyp-cli v0.2.1`：后端 `search_notes` 面类型硬过滤（列表与搜索双模式，索引升 v2）与 `UNKNOWN_SEARCH_FIELD`、收藏夹严格递增 `updatedAtMs` 乐观锁与裸 hash `assetId` 全支持、附件去重 `displayName` 一致性、`patch_face` 独立错误码（`PATCH_NOT_UNIQUE` / `PATCH_NOT_FOUND`）；`hyp-cli` 本地参数校验统一退出码 2（`INVALID_ARGUMENT`）+ 单面类型自动推断、`note create` 前置校验杜绝孤儿笔记、写命令补齐 `--json` 顶层 `data` 并去重 `metadata.error`、子命令与 `exec` JSON 键拼写建议及必填参数汇总、`repo add/remove` 机器可读配置告警；`fw-app.build.json` 改为直接从 `src-tauri/binaries/` 装配 Go 后端。
 - 升级 `tauri` 至 `2.13.0`、`tauri-build` 至 `2.8.0` 以适配 Cargo 1.100 构建目录布局，并重新打包发布 `v0.4.10` 以包含最新 Go 后端（修复 `v0.4.9` 打包到旧版后端的问题）。
