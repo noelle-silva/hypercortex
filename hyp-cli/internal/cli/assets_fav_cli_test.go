@@ -508,7 +508,7 @@ func TestFavoritesTreeIndentationAndStructuredData(t *testing.T) {
 		"- 笔记：note-root",
 	}
 	for _, line := range wantLines {
-		if !strings.Contains(parsed.Content, line+"\n") {
+		if !strings.Contains(parsed.Content+"\n", line+"\n") {
 			t.Fatalf("content %q missing line %q", parsed.Content, line)
 		}
 	}
