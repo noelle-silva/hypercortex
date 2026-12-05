@@ -1,8 +1,8 @@
 # hyp-cli (`hyp`)
 
-`hyp-cli` 是 HyperCortex 知识库的统一读写命令行工具，将原 `hypercortex_reader`（10 项只读能力）与 `hypercortex_writer`（16 项写入能力）融合为单个零外部依赖的 Go 可执行文件 `hyp.exe`，直接维护在 HyperCortex 仓库内。
+`hyp-cli` 是 HyperCortex 知识库的统一读写命令行工具，将原 `hypercortex_reader` 与 `hypercortex_writer` 融合并扩展为 **29 项能力**（12 项只读 + 17 项写入），编译为单个零外部依赖的 Go 可执行文件 `hyp.exe`，直接维护在 HyperCortex 仓库内。
 
-它通过 HyperCortex 开放的外部访问服务（HTTP `/rpc` + Bearer 仓库密钥）工作，保留全部业务语义：防覆盖版本校验（`expectedVersion`）、跨面连续行号续读、正文预算行边界截断、机器可读错误码与固定 `[hyp]` 信息条。
+它通过 HyperCortex 开放的外部访问服务（HTTP `/rpc` + Bearer 仓库密钥）工作，具备防覆盖版本校验（`expectedVersion`）、跨面连续行号续读、结构化 `--json`（顶层 `data` 字段 + 干净 `content` + `metadata.statusLine`）、分层退出码（`0` 成功 / `2` 参数 / `3` 配置 / `4` 网络 / `5` 不存在 / `6` 冲突 / `1` 其他）、统一机器可读错误码与固定 `[hyp]` 信息条。
 
 ## 便携数据目录
 
@@ -32,8 +32,9 @@ hyp repo list
 - `--max-output-chars <N>`：下调本次正文输出字符数上限（不可超过配置上限，默认上限 50000）
 - `--timeout-ms <N>`：单次 HTTP 请求超时（毫秒）
 - `--description <TEXT>`：调用原因说明（记录在结果元数据中）
-- `--json`：以结构化 JSON 输出 `{status, content, error?, metadata}`
+- `--json`：以结构化 JSON 输出 `{status, content, data?, error?, metadata}`（剥离 `[hyp]` 状态行至 `metadata.statusLine`，失败必带 `metadata.code`）
 - `-v, --version`：打印版本号
+- `-h, --help`：支持顶层、命令组与子命令三级帮助（`hyp help <命令组> <子命令>` 或 `hyp <命令组> <子命令> --help`）
 
 ### 便携配置与仓库管理
 
@@ -47,26 +48,29 @@ hyp repo list
 ### 笔记（`note`）
 
 - `hyp note search [-q QUERY] [--fields title,description,tags,content] [--face-kinds markdown] [--folder-id ID] [--updated-from-ms MS] [--updated-to-ms MS] [--limit N] [--offset N]`
-- `hyp note read --dir <DIR> [--offset N] [--limit N]`
-- `hyp note relations --note-id <ID> [--radius N] [--direction both|outgoing|incoming] [--section nodes|edges] [--limit N] [--offset N]`
-- `hyp note create [--title T] [--note-description D] [--tags t1,t2] [--face-kinds k1,k2]`
-- `hyp note write --dir <DIR> --note-id <ID> --title <T> [--note-description D] [--tags t1,t2] [--face-kinds k1,k2] [--faces JSON | --faces-file PATH | --face-kind K --face-id ID (--content TEXT | --content-file PATH)] [--expected-version V]`
-- `hyp note patch-face --dir <DIR> --face-id <ID> (--old TEXT | --old-file PATH) (--new TEXT | --new-file PATH) [--replace-all] [--expected-version V]`
-- `hyp note update-meta --dir <DIR> [--title T] [--note-description D] [--tags t1,t2] [--expected-version V]`
+- `hyp note read (--dir <DIR> | --note-id <ID>) [--offset N] [--limit N] [--raw]`
+- `hyp note relations (--note-id <ID> | --dir <DIR>) [--radius N] [--direction both|outgoing|incoming] [--section nodes|edges] [--limit N] [--offset N]`
+- `hyp note create [--title T | --title-file PATH] [--note-description D] [--tags t1,t2] [--face-kinds k1,k2] [--faces JSON | --faces-file PATH | [--face-kind K] [--face-id ID] (--content TEXT | --content-file PATH)]`
+- `hyp note write (--dir <DIR> | --note-id <ID>) [--title T | --title-file PATH] [--note-description D] [--tags t1,t2] [--face-kinds k1,k2] [--faces JSON | --faces-file PATH | [--face-kind K] [--face-id ID] (--content TEXT | --content-file PATH)] [--expected-version V]`
+- `hyp note append (--dir <DIR> | --note-id <ID>) [--face-id ID] (--content TEXT | --content-file PATH) [--expected-version V]`
+- `hyp note patch-face (--dir <DIR> | --note-id <ID>) --face-id <ID> (--old TEXT | --old-file PATH) (--new TEXT | --new-file PATH) [--replace-all] [--expected-version V]`
+- `hyp note update-meta (--dir <DIR> | --note-id <ID>) [--title T | --title-file PATH] [--note-description D] [--tags t1,t2] [--expected-version V]`
 
 ### 面（`face`）
 
 - `hyp face kinds`
-- `hyp face order --dir <DIR> --face-order id1,id2 [--expected-version V]`
-- `hyp face settings --dir <DIR> --face-id <ID> (--settings JSON | --settings-file PATH) [--expected-version V]`
-- `hyp face delete --dir <DIR> --face-id <ID> [--mode trash|permanent]`
+- `hyp face list (--dir <DIR> | --note-id <ID>) [--face-id ID]`（纯只读，不改动版本号）
+- `hyp face order (--dir <DIR> | --note-id <ID>) --face-order id1,id2 [--expected-version V]`
+- `hyp face settings (--dir <DIR> | --note-id <ID>) --face-id <ID> (--get | --settings JSON | --settings-file PATH | --settings-kv k=v) [--expected-version V]`
+- `hyp face delete (--dir <DIR> | --note-id <ID>) --face-id <ID> [--mode trash|permanent] [--yes]`
 
 ### 版本快照（`version`）
 
 - `hyp version`（无子命令时打印 CLI 版本）
-- `hyp version list --dir <DIR>`
-- `hyp version read --dir <DIR> --version-id <VID> [--offset N] [--limit N]`
-- `hyp version publish --dir <DIR> --commit-name <NAME>`
+- `hyp version list (--dir <DIR> | --note-id <ID>) [--limit N]`
+- `hyp version read (--dir <DIR> | --note-id <ID>) --version-id <VID> [--offset N] [--limit N] [--raw]`
+- `hyp version publish (--dir <DIR> | --note-id <ID>) (--commit-name NAME | --commit-name-file PATH)`（内容未变时幂等跳过，退出码 0）
+- `hyp version diff (--dir <DIR> | --note-id <ID>) --from <V1> --to <V2>`
 
 ### 附件（`asset`）
 
@@ -87,9 +91,11 @@ hyp repo list
 
 ### 原始动作直通（`exec`）
 
-按原 26 个动作名直接传入 JSON（支持 `--input-file -` 从标准输入读取）：
+按全部 29 个动作名直接传入 JSON（支持 `--input-file -` 从标准输入读取、`--list-actions [--json]` 查询全部动作 schema、`hyp exec <action> --help` 查看单动作参数与示例）：
 
 ```powershell
+hyp exec --list-actions
+hyp exec read_note --help
 hyp exec search_notes -r notes --input '{"query":"设计","limit":5}'
 hyp exec write_note -r notes --input-file payload.json
 ```
