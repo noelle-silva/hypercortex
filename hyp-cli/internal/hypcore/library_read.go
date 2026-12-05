@@ -59,12 +59,11 @@ func runListRepos(input ExecutionInput) ExecutionOutput {
 	if err != nil {
 		return failure("load hyp config", err, ActionListRepos, "local", nil)
 	}
-	facts := []resultFact{intFact("count", len(cfg.Repos)), textFact("default", cfg.DefaultRepo)}
+	facts := []resultFact{intFact("count", len(cfg.Repos))}
 	content, truncated := composeContent(renderRepos(cfg), ActionListRepos, "local", facts, maxOutput)
 	metadata := map[string]any{
-		"action":      ActionListRepos,
-		"count":       len(cfg.Repos),
-		"defaultRepo": cfg.DefaultRepo,
+		"action": ActionListRepos,
+		"count":  len(cfg.Repos),
 	}
 	if description, err := stringArg(input, "description", false); err == nil && description != "" {
 		metadata["description"] = description
@@ -84,15 +83,11 @@ func renderRepos(cfg PortableConfig) string {
 	var builder strings.Builder
 	builder.WriteString("## 已注册仓库\n\n")
 	for _, entry := range cfg.Repos {
-		label := entry.ID
-		if entry.ID == cfg.DefaultRepo {
-			label += "（默认）"
-		}
 		if entry.Description != "" {
-			fmt.Fprintf(&builder, "- %s：%s\n", label, entry.Description)
+			fmt.Fprintf(&builder, "- %s：%s\n", entry.ID, entry.Description)
 			continue
 		}
-		fmt.Fprintf(&builder, "- %s\n", label)
+		fmt.Fprintf(&builder, "- %s\n", entry.ID)
 	}
 	return builder.String()
 }

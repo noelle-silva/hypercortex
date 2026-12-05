@@ -157,37 +157,43 @@ func TestPortableConfigAndRepoLifecycleHidesKeys(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("repo add 1 failed: %s", stderr)
 	}
-	code, _, stderr = runCLI([]string{"repo", "add", "--data-dir", dataDir, "--id", "work", "--key", "super-secret-2", "--desc", "工作", "--default"}, "")
+	code, _, stderr = runCLI([]string{"repo", "add", "--data-dir", dataDir, "--id", "work", "--key", "super-secret-2", "--desc", "工作"}, "")
 	if code != 0 {
-		t.Fatalf("repo add 2 failed: %s", stderr)
+		t.Fatalf("repo add work failed: %s", stderr)
 	}
 
-	// config show 与 repo list 均不得泄露任何密钥。
+	// 已移除的默认仓库命令与参数必须直接报错。
+	if c, _, _ := runCLI([]string{"repo", "default", "--data-dir", dataDir, "--id", "work"}, ""); c != 1 {
+		t.Fatalf("repo default should be rejected, got code=%d", c)
+	}
+	if c, _, _ := runCLI([]string{"config", "set", "--data-dir", dataDir, "--default-repo", "work"}, ""); c != 1 {
+		t.Fatalf("config set --default-repo should be rejected, got code=%d", c)
+	}
+	if c, _, _ := runCLI([]string{"repo", "add", "--data-dir", dataDir, "--id", "x", "--key", "k", "--default"}, ""); c != 1 {
+		t.Fatalf("repo add --default should be rejected, got code=%d", c)
+	}
+
+	// config show 与 repo list 均不得泄露任何密钥，也不再包含默认仓库标记。
 	code, showOut, _ := runCLI([]string{"config", "show", "--data-dir", dataDir, "--json"}, "")
 	if code != 0 || strings.Contains(showOut, "super-secret-1") || strings.Contains(showOut, "super-secret-2") {
 		t.Fatalf("config show leaked key or failed: code=%d out=%q", code, showOut)
 	}
-	if !strings.Contains(showOut, `"defaultRepo": "work"`) || !strings.Contains(showOut, `"maxOutputChars": 20000`) {
+	if strings.Contains(showOut, "defaultRepo") || !strings.Contains(showOut, `"maxOutputChars": 20000`) {
 		t.Fatalf("config show unexpected: %q", showOut)
 	}
 
 	code, listOut, _ := runCLI([]string{"repo", "list", "--data-dir", dataDir}, "")
-	if code != 0 || strings.Contains(listOut, "super-secret") || !strings.Contains(listOut, "work（默认）") {
+	if code != 0 || strings.Contains(listOut, "super-secret") || strings.Contains(listOut, "默认") || !strings.Contains(listOut, "- work：工作") {
 		t.Fatalf("repo list => code=%d out=%q", code, listOut)
 	}
 
-	// 切换默认仓库与删除仓库。
-	code, _, stderr = runCLI([]string{"repo", "default", "--data-dir", dataDir, "--id", "notes"}, "")
-	if code != 0 {
-		t.Fatalf("repo default failed: %s", stderr)
-	}
+	// 删除仓库。
 	code, _, stderr = runCLI([]string{"repo", "remove", "--data-dir", dataDir, "--id", "notes"}, "")
 	if code != 0 {
 		t.Fatalf("repo remove failed: %s", stderr)
 	}
-	// 删除默认仓库后自动回落到剩余仓库 work。
 	code, listOut, _ = runCLI([]string{"repo", "list", "--data-dir", dataDir}, "")
-	if code != 0 || !strings.Contains(listOut, "work（默认）") || strings.Contains(listOut, "notes") {
+	if code != 0 || !strings.Contains(listOut, "- work：工作") || strings.Contains(listOut, "notes") {
 		t.Fatalf("after remove repo list => code=%d out=%q", code, listOut)
 	}
 }
@@ -249,11 +255,20 @@ func TestCLINotesFacesVersionsAssetsFavoritesTrashEndToEnd(t *testing.T) {
 
 	dataDir := setupPortableData(t, m.srv.URL)
 	base := func(args ...string) []string {
-		return append([]string{"--data-dir", dataDir}, args...)
+		return append([]string{"--data-dir", dataDir, "-r", "notes"}, args...)
 	}
 
-	// 1. note search (支持前置与后置全局参数、指定 -r work)
-	code, out, errOut := runCLI(base("-r", "work", "note", "search", "-q", "标题", "--fields", "title,content", "--limit", "5"), "")
+	// 0. 省略 -r/--repo 访问远端命令必须直接快速失败且不发网络请求。
+	code, _, errOut := runCLI([]string{"--data-dir", dataDir, "note", "search"}, "")
+	if code != 1 || !strings.Contains(errOut, "code=REPO_REQUIRED") || !strings.Contains(errOut, "notes、work") {
+		t.Fatalf("missing repo should fail fast: code=%d err=%q", code, errOut)
+	}
+	if len(m.calls) != 0 {
+		t.Fatalf("no rpc call expected when repo omitted, calls=%#v", m.calls)
+	}
+
+	// 1. note search (后置 -r work 覆盖显式仓库)
+	code, out, errOut := runCLI([]string{"--data-dir", dataDir, "-r", "work", "note", "search", "-q", "标题", "--fields", "title,content", "--limit", "5"}, "")
 	if code != 0 || !strings.Contains(out, "Notes/2026-12/n1") || !strings.Contains(out, "repo=work") {
 		t.Fatalf("note search => code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -413,8 +428,8 @@ func TestCLIExecEscapeHatchAndJSONMode(t *testing.T) {
 	}
 	dataDir := setupPortableData(t, m.srv.URL)
 
-	// exec 从 stdin 读取 JSON 并以 --json 模式输出。
-	code, stdout, stderr := runCLI([]string{"exec", "--data-dir", dataDir, "--json", "--input-file", "-"}, `{"action":"list_trash"}`)
+	// exec 从 stdin 读取 JSON（内含 repo）并以 --json 模式输出。
+	code, stdout, stderr := runCLI([]string{"exec", "--data-dir", dataDir, "--json", "--input-file", "-"}, `{"action":"list_trash","repo":"notes"}`)
 	if code != 0 || stderr != "" {
 		t.Fatalf("exec stdin failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
@@ -426,8 +441,14 @@ func TestCLIExecEscapeHatchAndJSONMode(t *testing.T) {
 		t.Fatalf("parsed = %#v", parsed)
 	}
 
+	// exec 省略 repo 时在 --json 模式下返回 REPO_REQUIRED。
+	code, stdout, stderr = runCLI([]string{"exec", "list_trash", "--data-dir", dataDir, "--json"}, "")
+	if code != 1 || stderr != "" || !strings.Contains(stdout, `"code": "REPO_REQUIRED"`) {
+		t.Fatalf("exec missing repo => code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
 	// 失败在 --json 模式下走 stdout 且返回非零退出码，包含机器可读 code。
-	code, stdout, stderr = runCLI([]string{"exec", "read_note", "--data-dir", dataDir, "--json", "--input", `{"dir":"Notes/ghost"}`}, "")
+	code, stdout, stderr = runCLI([]string{"exec", "read_note", "--data-dir", dataDir, "-r", "notes", "--json", "--input", `{"dir":"Notes/ghost"}`}, "")
 	if code != 1 || stderr != "" {
 		t.Fatalf("expected failure exit 1 with json on stdout: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
@@ -458,7 +479,7 @@ func TestFlagValuesLookingLikeHelpDoNotHijackCommand(t *testing.T) {
 	dataDir := setupPortableData(t, m.srv.URL)
 
 	code, out, errOut := runCLI([]string{
-		"note", "patch-face", "--data-dir", dataDir,
+		"note", "patch-face", "--data-dir", dataDir, "-r", "notes",
 		"--dir", "d", "--face-id", "text", "--old", "--help", "--new", "--version",
 	}, "")
 	if code != 0 || !strings.Contains(out, "action=patch_face") {
@@ -529,7 +550,15 @@ func TestPortableExecutableNextToDataDir(t *testing.T) {
 		t.Fatalf("expected portable config at %s: %v", expectedCfg, err)
 	}
 
-	trashOut := runBin("trash", "list")
+	// 不传 -r 时真实二进制必须失败并提示 REPO_REQUIRED。
+	noRepoCmd := exec.Command(binPath, "trash", "list")
+	noRepoCmd.Env = cleanEnv()
+	noRepoOut, noRepoErr := noRepoCmd.CombinedOutput()
+	if noRepoErr == nil || !strings.Contains(string(noRepoOut), "code=REPO_REQUIRED") {
+		t.Fatalf("expected failure without -r: err=%v out=%q", noRepoErr, string(noRepoOut))
+	}
+
+	trashOut := runBin("trash", "list", "-r", "portable")
 	if !strings.Contains(trashOut, "便携测试") || !strings.Contains(trashOut, "repo=portable") {
 		t.Fatalf("trash list output unexpected: %q", trashOut)
 	}

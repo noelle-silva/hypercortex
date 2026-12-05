@@ -20,7 +20,7 @@ func decodeConfig(t *testing.T, payload string) PortableConfig {
 }
 
 func TestNormalizePortableConfigEntries(t *testing.T) {
-	raw := decodeConfig(t, `{"endpoint":" http://127.0.0.1:1234/ ","defaultRepo":" 笔记 ","repos":[{"id":" 笔记 ","description":" 描述 ","key":" secret "}]}`)
+	raw := decodeConfig(t, `{"endpoint":" http://127.0.0.1:1234/ ","repos":[{"id":" 笔记 ","description":" 描述 ","key":" secret "}]}`)
 
 	cfg, err := NormalizePortableConfig(raw)
 	if err != nil {
@@ -29,15 +29,18 @@ func TestNormalizePortableConfigEntries(t *testing.T) {
 	if cfg.Endpoint != "http://127.0.0.1:1234" {
 		t.Fatalf("endpoint = %q", cfg.Endpoint)
 	}
-	if cfg.DefaultRepo != "笔记" || len(cfg.Repos) != 1 {
+	if len(cfg.Repos) != 1 {
 		t.Fatalf("config = %#v", cfg)
 	}
 	if cfg.Repos[0].ID != "笔记" || cfg.Repos[0].Description != "描述" || cfg.Repos[0].Key != "secret" {
 		t.Fatalf("entry = %#v", cfg.Repos[0])
 	}
-	entry, err := cfg.Resolve("")
+	if _, err := cfg.Resolve(""); err == nil || errorCode(err) != CodeRepoRequired || !strings.Contains(err.Error(), "已注册：笔记") {
+		t.Fatalf("resolve empty err = %v, code = %q", err, errorCode(err))
+	}
+	entry, err := cfg.Resolve("笔记")
 	if err != nil || entry.Key != "secret" {
-		t.Fatalf("resolve default = %#v, err = %v", entry, err)
+		t.Fatalf("resolve explicit = %#v, err = %v", entry, err)
 	}
 	if _, err := cfg.Resolve("未注册"); err == nil || !strings.Contains(err.Error(), "已注册：笔记") || errorCode(err) != CodeRepoNotRegistered {
 		t.Fatalf("resolve unknown err = %v, code = %q", err, errorCode(err))
@@ -50,15 +53,14 @@ func TestLoadPortableConfigRejectsInvalidPayloads(t *testing.T) {
 		payload string
 		want    string
 	}{
-		{"missing endpoint", `{"defaultRepo":"notes","repos":[{"id":"notes","key":"k"}]}`, "缺少访问地址"},
-		{"bad scheme", `{"endpoint":"ftp://127.0.0.1:1","defaultRepo":"notes","repos":[{"id":"notes","key":"k"}]}`, "只支持 http/https"},
-		{"endpoint with path", `{"endpoint":"http://127.0.0.1:1/rpc","defaultRepo":"notes","repos":[{"id":"notes","key":"k"}]}`, "纯地址"},
-		{"empty repos", `{"endpoint":"http://127.0.0.1:1","defaultRepo":"notes","repos":[]}`, "至少注册一条仓库条目"},
-		{"duplicate id", `{"endpoint":"http://127.0.0.1:1","defaultRepo":"a","repos":[{"id":"a","key":"k"},{"id":"a","key":"k2"}]}`, "重复的仓库 id"},
-		{"missing key", `{"endpoint":"http://127.0.0.1:1","defaultRepo":"a","repos":[{"id":"a"}]}`, "缺少访问钥匙"},
-		{"missing default", `{"endpoint":"http://127.0.0.1:1","repos":[{"id":"a","key":"k"}]}`, "必须指定默认仓库"},
-		{"unknown default", `{"endpoint":"http://127.0.0.1:1","defaultRepo":"b","repos":[{"id":"a","key":"k"}]}`, "未在仓库条目中注册"},
-		{"unknown entry field", `{"endpoint":"http://127.0.0.1:1","defaultRepo":"a","repos":[{"id":"a","key":"k","oops":1}]}`, "格式无效"},
+		{"missing endpoint", `{"repos":[{"id":"notes","key":"k"}]}`, "缺少访问地址"},
+		{"bad scheme", `{"endpoint":"ftp://127.0.0.1:1","repos":[{"id":"notes","key":"k"}]}`, "只支持 http/https"},
+		{"endpoint with path", `{"endpoint":"http://127.0.0.1:1/rpc","repos":[{"id":"notes","key":"k"}]}`, "纯地址"},
+		{"empty repos", `{"endpoint":"http://127.0.0.1:1","repos":[]}`, "至少注册一条仓库条目"},
+		{"duplicate id", `{"endpoint":"http://127.0.0.1:1","repos":[{"id":"a","key":"k"},{"id":"a","key":"k2"}]}`, "重复的仓库 id"},
+		{"missing key", `{"endpoint":"http://127.0.0.1:1","repos":[{"id":"a"}]}`, "缺少访问钥匙"},
+		{"legacy defaultRepo rejected", `{"endpoint":"http://127.0.0.1:1","defaultRepo":"a","repos":[{"id":"a","key":"k"}]}`, "格式无效"},
+		{"unknown entry field", `{"endpoint":"http://127.0.0.1:1","repos":[{"id":"a","key":"k","oops":1}]}`, "格式无效"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,7 +80,6 @@ func TestSaveAndLoadPortableConfigRoundTrip(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "hyp-data")
 	cfg := PortableConfig{
 		Endpoint:       "http://127.0.0.1:43210",
-		DefaultRepo:    "notes",
 		MaxOutputChars: 12000,
 		Repos: []RepoEntry{
 			{ID: "notes", Description: "主力", Key: "secret-1"},

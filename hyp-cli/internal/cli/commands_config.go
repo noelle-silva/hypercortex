@@ -94,14 +94,10 @@ func runConfigShow(args []string, ioStreams IO) int {
 		b.WriteString("- 状态：尚未初始化\n")
 	} else {
 		fmt.Fprintf(&b, "- 访问地址：%s\n", displayOrEmpty(cfg.Endpoint))
-		fmt.Fprintf(&b, "- 默认仓库：%s\n", displayOrEmpty(cfg.DefaultRepo))
 		fmt.Fprintf(&b, "- 最大输出字符数：%d\n", effectiveLimit)
 		fmt.Fprintf(&b, "- 已注册仓库数：%d\n", len(cfg.Repos))
 		for _, r := range cfg.Repos {
 			line := fmt.Sprintf("  - %s", r.ID)
-			if r.ID == cfg.DefaultRepo {
-				line += "（默认）"
-			}
 			if r.Description != "" {
 				line += "：" + r.Description
 			}
@@ -133,7 +129,6 @@ func runConfigShow(args []string, ioStreams IO) int {
 			"configPath":     hypcore.ConfigPath(dataDir),
 			"exists":         exists,
 			"endpoint":       cfg.Endpoint,
-			"defaultRepo":    cfg.DefaultRepo,
 			"maxOutputChars": effectiveLimit,
 			"repos":          safeRepos,
 		},
@@ -143,7 +138,6 @@ func runConfigShow(args []string, ioStreams IO) int {
 func runConfigSet(args []string, ioStreams IO) int {
 	specs := []flagSpec{
 		{name: "endpoint", kind: flagString},
-		{name: "default-repo", kind: flagString},
 		{name: "max-output-chars", kind: flagString},
 	}
 	pf, err := parseFlags(args, specs)
@@ -157,8 +151,8 @@ func runConfigSet(args []string, ioStreams IO) int {
 	if len(pf.position) > 0 {
 		return writeCLIError(ioStreams, "config_set", "", pf.flagBool("json"), fmt.Errorf("unexpected positional argument: %s", pf.position[0]))
 	}
-	if !pf.has("endpoint") && !pf.has("default-repo") && !pf.has("max-output-chars") {
-		return writeCLIError(ioStreams, "config_set", "", pf.flagBool("json"), fmt.Errorf("at least one of --endpoint, --default-repo, --max-output-chars is required"))
+	if !pf.has("endpoint") && !pf.has("max-output-chars") {
+		return writeCLIError(ioStreams, "config_set", "", pf.flagBool("json"), fmt.Errorf("at least one of --endpoint, --max-output-chars is required"))
 	}
 	dataDir, err := hypcore.ResolveDataDir(pf.str("data-dir"))
 	if err != nil {
@@ -174,16 +168,6 @@ func runConfigSet(args []string, ioStreams IO) int {
 			return writeCLIError(ioStreams, "config_set", "", pf.flagBool("json"), err)
 		}
 		cfg.Endpoint = endpoint
-	}
-	if pf.has("default-repo") {
-		def := strings.TrimSpace(pf.str("default-repo"))
-		if def == "" {
-			return writeCLIError(ioStreams, "config_set", "", pf.flagBool("json"), fmt.Errorf("--default-repo must not be empty"))
-		}
-		if len(cfg.Repos) > 0 && !containsRepo(cfg.Repos, def) {
-			return writeCLIError(ioStreams, "config_set", "", pf.flagBool("json"), fmt.Errorf("默认仓库 %q 尚未在仓库条目中注册", def))
-		}
-		cfg.DefaultRepo = def
 	}
 	if pf.has("max-output-chars") {
 		limit, err := pf.intVal("max-output-chars")
@@ -206,7 +190,6 @@ func runConfigSet(args []string, ioStreams IO) int {
 			"action":         "config_set",
 			"configPath":     hypcore.ConfigPath(dataDir),
 			"endpoint":       cfg.Endpoint,
-			"defaultRepo":    cfg.DefaultRepo,
 			"maxOutputChars": cfg.MaxOutputChars,
 		},
 	}, pf.flagBool("json"))
@@ -239,8 +222,6 @@ func runRepoGroup(ctx context.Context, args []string, ioStreams IO) int {
 		return runRepoAdd(rest, ioStreams)
 	case "remove", "rm":
 		return runRepoRemove(rest, ioStreams)
-	case "default":
-		return runRepoDefault(rest, ioStreams)
 	default:
 		return writeCLIError(ioStreams, "repo", "", hasFlag(rest, "--json", ""), fmt.Errorf("unknown repo subcommand %q", sub))
 	}
@@ -251,7 +232,6 @@ func runRepoAdd(args []string, ioStreams IO) int {
 		{name: "id", kind: flagString},
 		{name: "key", kind: flagString},
 		{name: "desc", kind: flagString},
-		{name: "default", kind: flagBool},
 	}
 	pf, err := parseFlags(args, specs)
 	if err != nil {
@@ -301,9 +281,6 @@ func runRepoAdd(args []string, ioStreams IO) int {
 			Key:         key,
 		})
 	}
-	if pf.flagBool("default") || strings.TrimSpace(cfg.DefaultRepo) == "" {
-		cfg.DefaultRepo = id
-	}
 	if err := hypcore.SavePortableConfig(dataDir, cfg); err != nil {
 		return writeCLIError(ioStreams, "repo_add", "", pf.flagBool("json"), err)
 	}
@@ -311,16 +288,15 @@ func runRepoAdd(args []string, ioStreams IO) int {
 	if updated {
 		verb = "已更新仓库"
 	}
-	content := fmt.Sprintf("%s：%s（默认仓库：%s）\n[hyp] action=repo_add repo=local id=%s default=%s", verb, id, cfg.DefaultRepo, id, cfg.DefaultRepo)
+	content := fmt.Sprintf("%s：%s（已注册仓库数：%d）\n[hyp] action=repo_add repo=local id=%s count=%d", verb, id, len(cfg.Repos), id, len(cfg.Repos))
 	return writeCoreOutput(ioStreams, hypcore.ExecutionOutput{
 		Status:  hypcore.StatusSuccess,
 		Content: content,
 		Metadata: map[string]any{
-			"action":      "repo_add",
-			"id":          id,
-			"updated":     updated,
-			"defaultRepo": cfg.DefaultRepo,
-			"count":       len(cfg.Repos),
+			"action":  "repo_add",
+			"id":      id,
+			"updated": updated,
+			"count":   len(cfg.Repos),
 		},
 	}, pf.flagBool("json"))
 }
@@ -368,81 +344,19 @@ func runRepoRemove(args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, "repo_remove", "", pf.flagBool("json"), fmt.Errorf("未找到仓库：%s", id))
 	}
 	cfg.Repos = next
-	if cfg.DefaultRepo == id {
-		if len(cfg.Repos) > 0 {
-			cfg.DefaultRepo = cfg.Repos[0].ID
-		} else {
-			cfg.DefaultRepo = ""
-		}
-	}
 	if err := hypcore.SavePortableConfig(dataDir, cfg); err != nil {
 		return writeCLIError(ioStreams, "repo_remove", "", pf.flagBool("json"), err)
 	}
-	content := fmt.Sprintf("已移除仓库：%s（当前默认仓库：%s）\n[hyp] action=repo_remove repo=local id=%s count=%d", id, displayOrEmpty(cfg.DefaultRepo), id, len(cfg.Repos))
+	content := fmt.Sprintf("已移除仓库：%s（剩余仓库数：%d）\n[hyp] action=repo_remove repo=local id=%s count=%d", id, len(cfg.Repos), id, len(cfg.Repos))
 	return writeCoreOutput(ioStreams, hypcore.ExecutionOutput{
 		Status:  hypcore.StatusSuccess,
 		Content: content,
 		Metadata: map[string]any{
-			"action":      "repo_remove",
-			"id":          id,
-			"defaultRepo": cfg.DefaultRepo,
-			"count":       len(cfg.Repos),
+			"action": "repo_remove",
+			"id":     id,
+			"count":  len(cfg.Repos),
 		},
 	}, pf.flagBool("json"))
-}
-
-func runRepoDefault(args []string, ioStreams IO) int {
-	specs := []flagSpec{{name: "id", kind: flagString}}
-	pf, err := parseFlags(args, specs)
-	if err != nil {
-		return writeCLIError(ioStreams, "repo_default", "", hasFlag(args, "--json", ""), err)
-	}
-	if pf.flagBool("help") {
-		printRepoHelp(ioStreams.Stdout)
-		return 0
-	}
-	id := strings.TrimSpace(pf.str("id"))
-	if id == "" && len(pf.position) == 1 {
-		id = strings.TrimSpace(pf.position[0])
-	} else if len(pf.position) > 0 {
-		return writeCLIError(ioStreams, "repo_default", "", pf.flagBool("json"), fmt.Errorf("unexpected positional argument: %s", pf.position[0]))
-	}
-	if id == "" {
-		return writeCLIError(ioStreams, "repo_default", "", pf.flagBool("json"), fmt.Errorf("flag --id is required"))
-	}
-	dataDir, err := hypcore.ResolveDataDir(pf.str("data-dir"))
-	if err != nil {
-		return writeCLIError(ioStreams, "repo_default", "", pf.flagBool("json"), err)
-	}
-	cfg, exists, err := hypcore.LoadPortableConfigRaw(dataDir)
-	if err != nil {
-		return writeCLIError(ioStreams, "repo_default", "", pf.flagBool("json"), err)
-	}
-	if !exists || !containsRepo(cfg.Repos, id) {
-		return writeCLIError(ioStreams, "repo_default", "", pf.flagBool("json"), fmt.Errorf("未注册的仓库：%s", id))
-	}
-	cfg.DefaultRepo = id
-	if err := hypcore.SavePortableConfig(dataDir, cfg); err != nil {
-		return writeCLIError(ioStreams, "repo_default", "", pf.flagBool("json"), err)
-	}
-	content := fmt.Sprintf("默认仓库已切换为：%s\n[hyp] action=repo_default repo=local default=%s", id, id)
-	return writeCoreOutput(ioStreams, hypcore.ExecutionOutput{
-		Status:  hypcore.StatusSuccess,
-		Content: content,
-		Metadata: map[string]any{
-			"action":      "repo_default",
-			"defaultRepo": id,
-		},
-	}, pf.flagBool("json"))
-}
-
-func containsRepo(repos []hypcore.RepoEntry, id string) bool {
-	for _, entry := range repos {
-		if strings.TrimSpace(entry.ID) == id {
-			return true
-		}
-	}
-	return false
 }
 
 func displayOrEmpty(value string) string {
@@ -458,7 +372,7 @@ func printConfigHelp(w io.Writer) {
 用法:
   hyp config path
   hyp config show
-  hyp config set [--endpoint URL] [--default-repo ID] [--max-output-chars N]
+  hyp config set [--endpoint URL] [--max-output-chars N]
 
 说明:
   配置默认存储在可执行文件同级目录的 hyp-data/config.json，不写入系统全局目录。
@@ -471,8 +385,10 @@ func printRepoHelp(w io.Writer) {
 
 用法:
   hyp repo list
-  hyp repo add --id <ID> --key <KEY> [--desc <DESC>] [--default]
+  hyp repo add --id <ID> --key <KEY> [--desc <DESC>]
   hyp repo remove --id <ID>
-  hyp repo default --id <ID>
+
+说明:
+  本工具不设默认仓库；所有访问 HyperCortex 的读写命令均需显式传入 -r/--repo <ID>。
 `)
 }

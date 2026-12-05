@@ -32,7 +32,6 @@ type RepoEntry struct {
 // PortableConfig 是存储在便携数据目录 config.json 里的完整配置。
 type PortableConfig struct {
 	Endpoint       string      `json:"endpoint"`
-	DefaultRepo    string      `json:"defaultRepo"`
 	MaxOutputChars int         `json:"maxOutputChars,omitempty"`
 	Repos          []RepoEntry `json:"repos"`
 }
@@ -157,7 +156,7 @@ func loadValidatedConfig(input ExecutionInput) (PortableConfig, error) {
 	return NormalizePortableConfig(cfg)
 }
 
-// NormalizePortableConfig 校验并归一便携配置：地址合法、上限合法、条目齐全不重复、默认条目存在。
+// NormalizePortableConfig 校验并归一便携配置：地址合法、上限合法、条目齐全不重复。
 func NormalizePortableConfig(cfg PortableConfig) (PortableConfig, error) {
 	endpoint, err := NormalizeAccessEndpoint(cfg.Endpoint)
 	if err != nil {
@@ -190,13 +189,6 @@ func NormalizePortableConfig(cfg PortableConfig) (PortableConfig, error) {
 		normalized = append(normalized, entry)
 	}
 	cfg.Repos = normalized
-	cfg.DefaultRepo = strings.TrimSpace(cfg.DefaultRepo)
-	if cfg.DefaultRepo == "" {
-		return PortableConfig{}, repoConfigError("必须指定默认仓库（defaultRepo）：动作未指定 repo 时使用它")
-	}
-	if !seen[cfg.DefaultRepo] {
-		return PortableConfig{}, repoConfigError("默认仓库（defaultRepo）" + cfg.DefaultRepo + " 未在仓库条目中注册")
-	}
 	return cfg, nil
 }
 
@@ -219,20 +211,20 @@ func NormalizeAccessEndpoint(value string) (string, error) {
 	return endpoint, nil
 }
 
-// Resolve 解析动作选择的仓库：显式指定时按条目 id 精确匹配，缺省时使用默认条目。
+// Resolve 解析动作选择的仓库：必须显式指定仓库条目 id，按 id 精确匹配；不设默认仓库兜底。
 func (cfg PortableConfig) Resolve(selector string) (RepoEntry, error) {
+	available := make([]string, 0, len(cfg.Repos))
+	for _, entry := range cfg.Repos {
+		available = append(available, entry.ID)
+	}
 	id := strings.TrimSpace(selector)
 	if id == "" {
-		id = cfg.DefaultRepo
+		return RepoEntry{}, coded(CodeRepoRequired, "必须显式指定仓库（-r/--repo <仓库id>）；已注册：%s", strings.Join(available, "、"))
 	}
 	for _, entry := range cfg.Repos {
 		if entry.ID == id {
 			return entry, nil
 		}
-	}
-	available := make([]string, 0, len(cfg.Repos))
-	for _, entry := range cfg.Repos {
-		available = append(available, entry.ID)
 	}
 	return RepoEntry{}, coded(CodeRepoNotRegistered, "未注册的仓库：%s（已注册：%s）", id, strings.Join(available, "、"))
 }

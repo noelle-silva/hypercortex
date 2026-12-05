@@ -8,6 +8,7 @@ import (
 // 机器可读错误码：文案可改，码不变，供调用方程序化区分错误类型。
 // 后端错误码经响应信封透传；CLI 自身的配置错误使用本地码。
 const (
+	CodeRepoRequired      = "REPO_REQUIRED"
 	CodeRepoNotRegistered = "REPO_NOT_REGISTERED"
 )
 

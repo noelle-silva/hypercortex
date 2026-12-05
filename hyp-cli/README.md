@@ -15,19 +15,20 @@
 
 ```powershell
 hyp config set --endpoint http://127.0.0.1:43210
-hyp repo add --id notes --key <你的访问钥匙> --desc "主力知识库" --default
+hyp repo add --id notes --key <你的访问钥匙> --desc "主力知识库"
 hyp config show
 hyp repo list
 ```
 
 > `config show` 与 `repo list` 永不输出原始访问钥匙。
+> **无默认仓库机制**：为避免多仓库误读误写，所有访问 HyperCortex 远端数据的命令都必须显式传入 `-r/--repo <仓库id>`（未传时直接快速失败并列出已注册仓库）。
 
 ## 命令一览
 
 ### 全局选项（可置于命令任意位置）
 
 - `--data-dir <DIR>`：指定便携数据目录
-- `-r, --repo <ID>`：选择已注册的仓库条目（省略使用默认仓库）
+- `-r, --repo <ID>`：选择已注册的仓库条目（**所有远端读写命令必填**）
 - `--max-output-chars <N>`：下调本次正文输出字符数上限（不可超过配置上限，默认上限 50000）
 - `--timeout-ms <N>`：单次 HTTP 请求超时（毫秒）
 - `--description <TEXT>`：调用原因说明（记录在结果元数据中）
@@ -38,11 +39,10 @@ hyp repo list
 
 - `hyp config path`
 - `hyp config show`
-- `hyp config set [--endpoint URL] [--default-repo ID] [--max-output-chars N]`
+- `hyp config set [--endpoint URL] [--max-output-chars N]`
 - `hyp repo list`
-- `hyp repo add --id <ID> --key <KEY> [--desc <DESC>] [--default]`
+- `hyp repo add --id <ID> --key <KEY> [--desc <DESC>]`
 - `hyp repo remove --id <ID>`
-- `hyp repo default --id <ID>`
 
 ### 笔记（`note`）
 
@@ -90,8 +90,8 @@ hyp repo list
 按原 26 个动作名直接传入 JSON（支持 `--input-file -` 从标准输入读取）：
 
 ```powershell
-hyp exec search_notes --input '{"query":"设计","limit":5}'
-hyp exec write_note --input-file payload.json
+hyp exec search_notes -r notes --input '{"query":"设计","limit":5}'
+hyp exec write_note -r notes --input-file payload.json
 ```
 
 ## 构建与测试

@@ -104,7 +104,25 @@ func (f *fixture) setMaxOutputChars(limit int) {
 	}
 }
 
+// input 装配测试入参：除 list_repos 外自动补上显式仓库 "notes"，
+// 如需测试缺省仓库失败，请直接调用 inputRaw。
 func (f *fixture) input(arguments map[string]any) ExecutionInput {
+	cloned := map[string]any{}
+	for k, v := range arguments {
+		cloned[k] = v
+	}
+	if _, hasRepo := cloned["repo"]; !hasRepo {
+		if action, _ := cloned["action"].(string); action != ActionListRepos {
+			cloned["repo"] = "notes"
+		}
+	}
+	return ExecutionInput{
+		Arguments: cloned,
+		DataDir:   f.dataDir,
+	}
+}
+
+func (f *fixture) inputRaw(arguments map[string]any) ExecutionInput {
 	return ExecutionInput{
 		Arguments: arguments,
 		DataDir:   f.dataDir,
@@ -128,7 +146,7 @@ func (f *fixture) authList() []string {
 }
 
 func twoReposJSON(endpoint string) string {
-	return fmt.Sprintf(`{"endpoint":%q,"defaultRepo":"notes","repos":[{"id":"notes","description":"主力知识库","key":"key-notes"},{"id":"work","description":"工作库","key":"key-work"}]}`, endpoint)
+	return fmt.Sprintf(`{"endpoint":%q,"repos":[{"id":"notes","description":"主力知识库","key":"key-notes"},{"id":"work","description":"工作库","key":"key-work"}]}`, endpoint)
 }
 
 func execute(t *testing.T, input ExecutionInput) ExecutionOutput {
@@ -160,10 +178,13 @@ func TestExecuteListReposStaysLocalAndHidesKeys(t *testing.T) {
 	result := execute(t, f.input(map[string]any{"action": "list_repos"}))
 
 	requireSuccess(t, result)
-	for _, fragment := range []string{"notes（默认）", "主力知识库", "work", "工作库"} {
+	for _, fragment := range []string{"- notes：主力知识库", "- work：工作库"} {
 		if !strings.Contains(result.Content, fragment) {
 			t.Fatalf("content %q missing %q", result.Content, fragment)
 		}
+	}
+	if strings.Contains(result.Content, "默认") {
+		t.Fatalf("content %q must not mention default repo", result.Content)
 	}
 	for _, secret := range []string{"key-notes", "key-work"} {
 		if strings.Contains(result.Content, secret) {
@@ -173,8 +194,27 @@ func TestExecuteListReposStaysLocalAndHidesKeys(t *testing.T) {
 	if calls := f.callList(); len(calls) != 0 {
 		t.Fatalf("list_repos must stay local, calls = %#v", calls)
 	}
-	if result.Metadata["defaultRepo"] != "notes" {
+	if _, hasDefault := result.Metadata["defaultRepo"]; hasDefault || result.Metadata["count"] != 2 {
 		t.Fatalf("metadata = %#v", result.Metadata)
+	}
+}
+
+func TestExecuteMissingRepoFailsWithCodeRepoRequired(t *testing.T) {
+	f := newFixture(t, nil)
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	for _, action := range []string{ActionSearchNotes, ActionListAssets, ActionCreateNote} {
+		result := execute(t, f.inputRaw(map[string]any{"action": action}))
+		requireFailure(t, result, "必须显式指定仓库")
+		if !strings.Contains(result.Content, "code=REPO_REQUIRED") || !strings.Contains(result.Content, "notes、work") {
+			t.Fatalf("action=%s content = %q", action, result.Content)
+		}
+		if result.Metadata["code"] != CodeRepoRequired {
+			t.Fatalf("action=%s metadata = %#v", action, result.Metadata)
+		}
+	}
+	if calls := f.callList(); len(calls) != 0 {
+		t.Fatalf("no rpc call may be made without repo, calls = %#v", calls)
 	}
 }
 

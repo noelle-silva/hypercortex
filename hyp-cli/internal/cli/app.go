@@ -314,8 +314,8 @@ func printRootHelp(w io.Writer) {
   hyp [全局选项] <命令组> <子命令> [参数...]
 
 命令组:
-  config    管理便携配置（访问地址、默认仓库、输出上限、数据目录路径）
-  repo      管理本地仓库密钥清单（list / add / remove / default）
+  config    管理便携配置（访问地址、输出上限、数据目录路径）
+  repo      管理本地仓库密钥清单（list / add / remove）
   note      笔记读写（search / read / relations / create / write / patch-face / update-meta）
   face      面管理（kinds / order / settings / delete）
   version   CLI 版本与笔记版本快照（无参数查 CLI 版本；list / read / publish 管笔记版本）
@@ -326,7 +326,7 @@ func printRootHelp(w io.Writer) {
 
 全局选项:
   --data-dir <DIR>          覆盖便携数据目录（默认 <exe所在目录>/hyp-data，也可用 HYP_DATA_DIR）
-  -r, --repo <ID>           指定目标仓库 id（省略时使用默认仓库）
+  -r, --repo <ID>           指定目标仓库 id（所有远端读写命令必填）
   --max-output-chars <N>    下调本次正文输出字符数上限
   --timeout-ms <N>          单次 HTTP 请求超时（毫秒）
   --description <TEXT>      调用原因备注（仅记录于元数据）
