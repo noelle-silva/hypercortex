@@ -390,8 +390,136 @@ func TestExecuteReadNotePaginatesByLines(t *testing.T) {
 
 	beyond := execute(t, f.input(map[string]any{"action": "read_note", "dir": "Notes/2026-09/note-1", "offset": 99}))
 	requireSuccess(t, beyond)
-	if !strings.Contains(beyond.Content, "没有更多内容") {
+	if !strings.Contains(beyond.Content, "共 5 行，请求的起始行 99 超出范围") {
 		t.Fatalf("beyond content = %q", beyond.Content)
+	}
+	if beyond.Metadata["totalLines"] != 5 || beyond.Metadata["nextOffset"] != nil {
+		t.Fatalf("beyond metadata = %#v", beyond.Metadata)
+	}
+}
+
+// 反馈 #32：预算连头部都装不下时必须返回 OUTPUT_BUDGET_TOO_SMALL，且绝不给出无法推进的 nextOffset。
+func TestExecuteReadNoteRejectsTooSmallOutputBudget(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.loadManifest": {map[string]any{
+			"schemaVersion": 2,
+			"id":            "note-1",
+			"title":         "长笔记",
+			"faceOrder":     []any{"text"},
+			"faces": map[string]any{
+				"text": map[string]any{"id": "text", "kind": "markdown", "title": "文本", "file": "text.md"},
+			},
+		}},
+		"hypercortex.notes.loadFace": {map[string]any{"id": "text", "noteId": "note-1", "face": map[string]any{"id": "text", "kind": "markdown", "title": "文本"}, "content": "第一行\n第二行", "exists": true}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+	f.setMaxOutputChars(30)
+
+	result := execute(t, f.input(map[string]any{"action": "read_note", "dir": "Notes/2026-09/note-1"}))
+
+	requireFailure(t, result, "预算过小")
+	if result.Metadata["code"] != codeOutputBudgetTooSmall {
+		t.Fatalf("metadata = %#v", result.Metadata)
+	}
+	if _, hasNext := result.Metadata["nextOffset"]; hasNext {
+		t.Fatalf("failure must not carry nextOffset: %#v", result.Metadata)
+	}
+	suggested, ok := result.Metadata["suggestedMinOutputChars"].(int)
+	if !ok || suggested <= 30 {
+		t.Fatalf("suggestedMinOutputChars = %#v", result.Metadata["suggestedMinOutputChars"])
+	}
+}
+
+// 反馈 #2 与 #36：成功窗口的 nextOffset 严格大于 offset，且 metadata 带结构化 faces 与 rawContent。
+func TestExecuteReadNoteWindowInvariants(t *testing.T) {
+	manifest := map[string]any{
+		"schemaVersion": 2,
+		"id":            "note-1",
+		"title":         "标题甲",
+		"faceOrder":     []any{"text", "html"},
+		"faces": map[string]any{
+			"text": map[string]any{"id": "text", "kind": "markdown", "title": "文本", "file": "text.md"},
+			"html": map[string]any{"id": "html", "kind": "html", "title": "网页", "file": "face.html"},
+		},
+	}
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.loadManifest": {manifest, manifest},
+		"hypercortex.notes.loadFace": {
+			map[string]any{"id": "text", "noteId": "note-1", "face": map[string]any{"id": "text", "kind": "markdown", "title": "文本"}, "content": "甲一\n甲二\n甲三", "exists": true},
+			map[string]any{"id": "html", "noteId": "note-1", "face": map[string]any{"id": "html", "kind": "html", "title": "网页"}, "content": "", "exists": false},
+			map[string]any{"id": "text", "noteId": "note-1", "face": map[string]any{"id": "text", "kind": "markdown", "title": "文本"}, "content": "甲一\n甲二\n甲三", "exists": true},
+			map[string]any{"id": "html", "noteId": "note-1", "face": map[string]any{"id": "html", "kind": "html", "title": "网页"}, "content": "", "exists": false},
+		},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{"action": "read_note", "dir": "Notes/2026-09/note-1", "offset": 1, "limit": 2}))
+	requireSuccess(t, result)
+	next, ok := result.Metadata["nextOffset"].(int)
+	if !ok || next <= 1 {
+		t.Fatalf("nextOffset = %#v", result.Metadata["nextOffset"])
+	}
+	faces, ok := result.Metadata["faces"].([]faceWindowInfo)
+	if !ok || len(faces) != 2 {
+		t.Fatalf("faces = %#v", result.Metadata["faces"])
+	}
+	if !faces[1].Empty || faces[1].StartLine != faces[1].EndLine+1 {
+		t.Fatalf("empty face info = %#v", faces[1])
+	}
+	data := result.Metadata["data"].(map[string]any)
+	if data["rawContent"] != "甲一\n甲二" {
+		t.Fatalf("rawContent = %#v", data["rawContent"])
+	}
+	if data["totalLines"] != 3 {
+		t.Fatalf("totalLines = %#v", data["totalLines"])
+	}
+
+	// 从头读完整篇时，空面必须显式渲染，渲染的面标题数与 faceCount 一致。
+	full := execute(t, f.input(map[string]any{"action": "read_note", "dir": "Notes/2026-09/note-1"}))
+	requireSuccess(t, full)
+	if strings.Count(full.Content, "### 面 ") != 2 {
+		t.Fatalf("full read must render every face header: %q", full.Content)
+	}
+	if !strings.Contains(full.Content, "面 2/2：网页") || !strings.Contains(full.Content, "（空）") {
+		t.Fatalf("empty face must be rendered: %q", full.Content)
+	}
+}
+
+// 反馈 #34：只给 noteId 时经搜索索引精确解析目录；找不到报 NOTE_NOT_FOUND。
+func TestExecuteReadNoteResolvesDirFromNoteID(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.search.query": {map[string]any{
+			"total": 2,
+			"items": []any{
+				map[string]any{"noteId": "other", "dir": "Notes/2026-09/other"},
+				map[string]any{"noteId": "note-1", "dir": "Notes/2026-09/note-1"},
+			},
+		}},
+		"hypercortex.notes.loadManifest": {map[string]any{
+			"schemaVersion": 2, "id": "note-1", "title": "标题甲", "faceOrder": []any{"text"},
+			"faces": map[string]any{"text": map[string]any{"id": "text", "kind": "markdown", "title": "文本", "file": "text.md"}},
+		}},
+		"hypercortex.notes.loadFace": {map[string]any{"id": "text", "noteId": "note-1", "face": map[string]any{"id": "text", "kind": "markdown", "title": "文本"}, "content": "正文", "exists": true}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{"action": "read_note", "noteId": "note-1"}))
+	requireSuccess(t, result)
+	if result.Metadata["dir"] != "Notes/2026-09/note-1" {
+		t.Fatalf("metadata = %#v", result.Metadata)
+	}
+	if calls := f.callList(); calls[0].Method != "hypercortex.search.query" {
+		t.Fatalf("calls = %#v", calls)
+	}
+
+	empty := newFixture(t, map[string][]any{
+		"hypercortex.search.query": {map[string]any{"total": 0, "items": []any{}}},
+	})
+	empty.setRepos(twoReposJSON(empty.server.URL))
+	missing := execute(t, empty.input(map[string]any{"action": "read_note", "noteId": "ghost"}))
+	requireFailure(t, missing, "笔记不存在")
+	if missing.Metadata["code"] != codeNoteNotFound {
+		t.Fatalf("metadata = %#v", missing.Metadata)
 	}
 }
 
@@ -922,12 +1050,15 @@ func TestExecuteListAndReadVersions(t *testing.T) {
 	})
 	f.setRepos(twoReposJSON(f.server.URL))
 
-	list := execute(t, f.input(map[string]any{"action": "list_versions", "dir": "Notes/2026-09/note-1"}))
+	list := execute(t, f.input(map[string]any{"action": "list_versions", "dir": "Notes/2026-09/note-1", "noteId": "note-1"}))
 	requireSuccess(t, list)
 	for _, fragment := range []string{"v_20260930_065427_000_73bb483f", "初稿", "count=1", "latest=v_20260930_065427_000_73bb483f"} {
 		if !strings.Contains(list.Content, fragment) {
 			t.Fatalf("list content %q missing %q", list.Content, fragment)
 		}
+	}
+	if list.Metadata["noteId"] != "note-1" {
+		t.Fatalf("list metadata must echo noteId: %#v", list.Metadata)
 	}
 
 	read := execute(t, f.input(map[string]any{"action": "read_version", "dir": "Notes/2026-09/note-1", "versionId": "v_20260930_065427_000_73bb483f"}))

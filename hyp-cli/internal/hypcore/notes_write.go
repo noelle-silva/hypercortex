@@ -7,7 +7,8 @@ import (
 	"strings"
 )
 
-// runCreateNote 新建笔记：按提交的标题、简介、标签与面类型清单建立空笔记。
+// runCreateNote 新建笔记：按提交的标题、简介、标签与面类型清单建立空笔记；
+// 若同时提交了面正文（faces），创建成功后立即写入，一步完成建笔记 + 写正文。
 func runCreateNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	s, err := openSession(input, ActionCreateNote)
 	if err != nil {
@@ -29,6 +30,10 @@ func runCreateNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if err != nil {
 		return s.fail("parse create_note request", err, nil)
 	}
+	faces, err := noteFaceContentsArg(input)
+	if err != nil {
+		return s.fail("parse create_note request", err, nil)
+	}
 
 	noteInput := map[string]any{}
 	setString(noteInput, "title", title)
@@ -43,32 +48,62 @@ func runCreateNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return s.fail("decode create note result", err, nil)
 	}
+	noteID := firstNonEmpty(result.Meta.ID, result.Manifest.ID)
+	dir := result.Meta.Dir
+	if noteID == "" || dir == "" {
+		return s.fail("create note", fmt.Errorf("后端未返回完整的笔记身份（noteId=%q，dir=%q）", noteID, dir), nil)
+	}
+
+	metadata := map[string]any{"noteId": noteID, "dir": dir, "faceCount": len(result.Manifest.Faces)}
+	// 一步写正文：创建成功后立即保存提交的面内容；失败时如实报告「笔记已创建、正文未写入」。
+	if len(faces) > 0 {
+		writeInput := map[string]any{
+			"id":         noteID,
+			"packageDir": dir,
+			"title":      firstNonEmpty(result.Manifest.Title, title),
+			"faces":      faces,
+		}
+		writeRaw, err := s.client.call(ctx, "hypercortex.notes.saveFaces", map[string]any{"input": writeInput})
+		if err != nil {
+			return s.fail("create note", fmt.Errorf("笔记已创建（noteId=%s，dir=%s），但写入正文失败：%w", noteID, dir, err), metadata)
+		}
+		var writeResult noteSaveResult
+		if err := json.Unmarshal(writeRaw, &writeResult); err != nil {
+			return s.fail("decode create note content result", err, metadata)
+		}
+		version := noteResultVersion(writeResult)
+		metadata["version"] = int64(version)
+		metadata["facesWritten"] = len(faces)
+		facts := []resultFact{
+			textFact("noteId", noteID),
+			textFact("dir", dir),
+			numberFact("version", version),
+			intFact("faces", len(writeResult.Manifest.Faces)),
+			intFact("facesWritten", len(faces)),
+		}
+		return s.succeed(ActionCreateNote, renderNoteWrite("新建笔记（含正文）", writeResult), facts, metadata)
+	}
+
 	version := noteResultVersion(result)
+	metadata["version"] = int64(version)
 	facts := []resultFact{
-		textFact("noteId", result.Meta.ID),
-		textFact("dir", result.Meta.Dir),
+		textFact("noteId", noteID),
+		textFact("dir", dir),
 		numberFact("version", version),
 		intFact("faces", len(result.Manifest.Faces)),
 	}
-	metadata := map[string]any{"noteId": result.Meta.ID, "dir": result.Meta.Dir, "version": int64(version), "faceCount": len(result.Manifest.Faces)}
 	return s.succeed(ActionCreateNote, renderNoteWrite("新建笔记", result), facts, metadata)
 }
 
 // runWriteNote 整篇写入：一次写入提交的面内容与笔记元数据（未提交的面保持不变）。
+// dir / noteId 至少提供一个：只给 noteId 时经搜索索引精确解析目录；
+// title 可省略：省略时沿用笔记原标题，noteId 省略时沿用清单中的笔记 id。
 func runWriteNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	s, err := openSession(input, ActionWriteNote)
 	if err != nil {
 		return failure("open hyp session", err, ActionWriteNote, "", nil)
 	}
-	dir, err := stringArg(input, "dir", true)
-	if err != nil {
-		return s.fail("parse write_note request", err, nil)
-	}
-	noteID, err := stringArg(input, "noteId", true)
-	if err != nil {
-		return s.fail("parse write_note request", err, nil)
-	}
-	title, err := stringArg(input, "title", true)
+	dir, err := s.resolveNoteDir(ctx, input)
 	if err != nil {
 		return s.fail("parse write_note request", err, nil)
 	}
@@ -88,9 +123,44 @@ func runWriteNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if err != nil {
 		return s.fail("parse write_note request", err, nil)
 	}
-	expectedVersion, err := numberArg(input, "expectedVersion")
+	expectedVersion, err := expectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse write_note request", err, nil)
+	}
+	// 防误建守卫：本动作只更新已有笔记；目录不存在时快速失败，绝不静默创建新笔记。
+	existing, err := s.readExistingManifest(ctx, dir)
+	if err != nil {
+		return s.fail("write note", err, map[string]any{"dir": dir})
+	}
+	if existing == nil {
+		return s.fail("write note", fmt.Errorf("笔记不存在：%s；本动作只更新已有笔记，如需新建请使用 create_note", dir), map[string]any{"dir": dir})
+	}
+	noteID, err := stringArg(input, "noteId", false)
+	if err != nil {
+		return s.fail("parse write_note request", err, nil)
+	}
+	if noteID == "" {
+		noteID = existing.ID
+	}
+	if noteID == "" {
+		return s.fail("parse write_note request", fmt.Errorf("笔记清单缺少 id，且未提供 noteId：%s", dir), map[string]any{"dir": dir})
+	}
+	if existing.ID != "" && existing.ID != noteID {
+		return s.fail("write note", fmt.Errorf("笔记目录归属不匹配：%s 属于笔记 %s，提交的 noteId 是 %s", dir, existing.ID, noteID), map[string]any{"dir": dir, "noteId": noteID})
+	}
+	title, err := stringArg(input, "title", false)
+	if err != nil {
+		return s.fail("parse write_note request", err, nil)
+	}
+	titleChanged := false
+	if title == "" {
+		// 省略标题时沿用原标题：彻底消灭「为满足必填参数传占位标题导致静默改名」的隐患。
+		title = existing.Title
+		if strings.TrimSpace(title) == "" {
+			return s.fail("parse write_note request", fmt.Errorf("笔记清单缺少标题，且未提供 title：%s", dir), map[string]any{"dir": dir})
+		}
+	} else {
+		titleChanged = title != existing.Title
 	}
 
 	noteInput := map[string]any{"id": noteID, "packageDir": dir, "title": title}
@@ -103,17 +173,6 @@ func runWriteNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	setStringList(noteInput, "faceKinds", faceKinds)
 	if len(faces) > 0 {
 		noteInput["faces"] = faces
-	}
-	// 防误建守卫：本动作只更新已有笔记；目录不存在时快速失败，绝不静默创建新笔记。
-	existing, err := s.readExistingManifest(ctx, dir)
-	if err != nil {
-		return s.fail("write note", err, map[string]any{"dir": dir})
-	}
-	if existing == nil {
-		return s.fail("write note", fmt.Errorf("笔记不存在：%s；本动作只更新已有笔记，如需新建请使用 create_note", dir), map[string]any{"dir": dir})
-	}
-	if existing.ID != "" && existing.ID != noteID {
-		return s.fail("write note", fmt.Errorf("笔记目录归属不匹配：%s 属于笔记 %s，提交的 noteId 是 %s", dir, existing.ID, noteID), map[string]any{"dir": dir, "noteId": noteID})
 	}
 	params := map[string]any{"input": noteInput}
 	setNumber(params, "expectedVersion", expectedVersion)
@@ -131,9 +190,20 @@ func runWriteNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 		textFact("dir", result.Meta.Dir),
 		numberFact("version", version),
 		intFact("facesWritten", len(faces)),
+		textFact("titleChanged", boolText(titleChanged)),
 	}
-	metadata := map[string]any{"noteId": result.Meta.ID, "dir": result.Meta.Dir, "version": int64(version), "facesWritten": len(faces)}
-	return s.succeed(ActionWriteNote, renderNoteWrite("写入笔记", result), facts, metadata)
+	if !titleChanged {
+		facts = append(facts, textFact("title", title))
+	}
+	metadata := map[string]any{
+		"noteId":       result.Meta.ID,
+		"dir":          result.Meta.Dir,
+		"version":      int64(version),
+		"facesWritten": len(faces),
+		"title":        title,
+		"titleChanged": titleChanged,
+	}
+	return s.succeed(ActionWriteNote, renderNoteWrite("写入笔记", result)+renderTitleState(title, titleChanged), facts, metadata)
 }
 
 // runPatchFace 精确改字：在某个面里替换一段文本，可选替换全部匹配。
@@ -142,7 +212,7 @@ func runPatchFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if err != nil {
 		return failure("open hyp session", err, ActionPatchFace, "", nil)
 	}
-	dir, err := stringArg(input, "dir", true)
+	dir, err := s.resolveNoteDir(ctx, input)
 	if err != nil {
 		return s.fail("parse patch_face request", err, nil)
 	}
@@ -165,7 +235,7 @@ func runPatchFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if err != nil {
 		return s.fail("parse patch_face request", err, nil)
 	}
-	expectedVersion, err := numberArg(input, "expectedVersion")
+	expectedVersion, err := expectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse patch_face request", err, nil)
 	}
@@ -189,8 +259,89 @@ func runPatchFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 		textFact("faceId", faceID),
 		numberFact("version", version),
 	}
-	metadata := map[string]any{"noteId": result.Meta.ID, "faceId": faceID, "version": int64(version)}
+	metadata := map[string]any{"noteId": result.Meta.ID, "dir": dir, "faceId": faceID, "version": int64(version)}
 	return s.succeed(ActionPatchFace, renderPatchFace(result, faceID, replaceAll), facts, metadata)
+}
+
+// runAppendNote 在指定面正文末尾追加内容：读当前面内容 → 自动补换行 → 写回，无需整篇覆写。
+func runAppendNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
+	s, err := openSession(input, ActionAppendNote)
+	if err != nil {
+		return failure("open hyp session", err, ActionAppendNote, "", nil)
+	}
+	dir, err := s.resolveNoteDir(ctx, input)
+	if err != nil {
+		return s.fail("parse append_note request", err, nil)
+	}
+	faceID, err := stringArg(input, "faceId", false)
+	if err != nil {
+		return s.fail("parse append_note request", err, nil)
+	}
+	if faceID == "" {
+		faceID = "text"
+	}
+	content, err := rawStringArg(input, "content", true)
+	if err != nil {
+		return s.fail("parse append_note request", err, nil)
+	}
+	expectedVersion, err := expectedVersionArg(input)
+	if err != nil {
+		return s.fail("parse append_note request", err, nil)
+	}
+	manifest, err := s.loadManifest(ctx, dir)
+	if err != nil {
+		return s.fail("append note", err, map[string]any{"dir": dir})
+	}
+	faceMeta, ok := manifest.Faces[faceID]
+	if !ok {
+		return s.fail("append note", coded(codeFaceNotFound, "笔记面不存在：%s（笔记 %s 的面：%s）", faceID, firstNonEmpty(manifest.ID, dir), strings.Join(orderedFaceIDs(*manifest), "、")), map[string]any{"dir": dir, "noteId": manifest.ID, "faceId": faceID})
+	}
+	doc, err := s.loadFaceDoc(ctx, dir, faceID)
+	if err != nil {
+		return s.fail("append note", err, map[string]any{"dir": dir, "faceId": faceID})
+	}
+	previous := doc.Content
+	combined := previous
+	if combined != "" && !strings.HasSuffix(combined, "\n") {
+		combined += "\n"
+	}
+	combined += content
+	writeInput := map[string]any{
+		"id":         firstNonEmpty(manifest.ID, doc.NoteID),
+		"packageDir": dir,
+		"title":      manifest.Title,
+		"faces":      []any{map[string]any{"faceId": faceID, "kind": firstNonEmpty(faceMeta.Kind, doc.Face.Kind), "content": combined}},
+	}
+	params := map[string]any{"input": writeInput}
+	setNumber(params, "expectedVersion", expectedVersion)
+	raw, err := s.client.call(ctx, "hypercortex.notes.saveFaces", params)
+	if err != nil {
+		return s.fail("append note", err, map[string]any{"dir": dir, "noteId": manifest.ID, "faceId": faceID})
+	}
+	var result noteSaveResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return s.fail("decode append note result", err, nil)
+	}
+	version := noteResultVersion(result)
+	previousLines := len(textLines(previous))
+	totalLines := len(textLines(combined))
+	facts := []resultFact{
+		textFact("noteId", result.Meta.ID),
+		textFact("faceId", faceID),
+		numberFact("version", version),
+		intFact("appendedLines", totalLines-previousLines),
+		intFact("totalLines", totalLines),
+	}
+	metadata := map[string]any{
+		"noteId":        result.Meta.ID,
+		"dir":           dir,
+		"faceId":        faceID,
+		"version":       int64(version),
+		"previousLines": previousLines,
+		"appendedLines": totalLines - previousLines,
+		"totalLines":    totalLines,
+	}
+	return s.succeed(ActionAppendNote, renderAppendNote(result, dir, faceID, totalLines), facts, metadata)
 }
 
 // runUpdateNoteMetadata 改笔记元数据：只改提交的字段（标题 / 简介 / 标签），缺失沿用旧值。
@@ -199,7 +350,7 @@ func runUpdateNoteMetadata(ctx context.Context, input ExecutionInput) ExecutionO
 	if err != nil {
 		return failure("open hyp session", err, ActionUpdateNoteMetadata, "", nil)
 	}
-	dir, err := stringArg(input, "dir", true)
+	dir, err := s.resolveNoteDir(ctx, input)
 	if err != nil {
 		return s.fail("parse update_note_metadata request", err, nil)
 	}
@@ -231,7 +382,7 @@ func runUpdateNoteMetadata(ctx context.Context, input ExecutionInput) ExecutionO
 	if len(metadata) == 0 {
 		return s.fail("parse update_note_metadata request", fmt.Errorf("at least one of title, noteDescription, tags is required"), nil)
 	}
-	expectedVersion, err := numberArg(input, "expectedVersion")
+	expectedVersion, err := expectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse update_note_metadata request", err, nil)
 	}
@@ -275,7 +426,7 @@ func (s session) readExistingManifest(ctx context.Context, dir string) (*noteMan
 	return &manifest, nil
 }
 
-// noteFaceContentsArg 解析 write_note 提交的面内容清单：条目字段只允许 faceId / kind / content，
+// noteFaceContentsArg 解析 write_note / create_note 提交的面内容清单：条目字段只允许 faceId / kind / content，
 // kind 与 content 必须显式提供（content 可为空串表示清空该面），未知字段快速失败。
 func noteFaceContentsArg(input ExecutionInput) ([]map[string]any, error) {
 	items, err := objectListArg(input, "faces")
@@ -343,6 +494,15 @@ func renderNoteWrite(heading string, result noteSaveResult) string {
 	return builder.String()
 }
 
+// renderTitleState 在写入结果尾部标注标题是否发生变更（省略 title 沿用原文时为「否」）。
+func renderTitleState(title string, changed bool) string {
+	state := "未变更（沿用原标题）"
+	if changed {
+		state = "已变更"
+	}
+	return fmt.Sprintf("- 标题状态：%s（%s）\n", state, title)
+}
+
 // renderPatchFace 渲染改字结果。
 func renderPatchFace(result noteSaveResult, faceID string, replaceAll bool) string {
 	var builder strings.Builder
@@ -354,6 +514,18 @@ func renderPatchFace(result noteSaveResult, faceID string, replaceAll bool) stri
 	} else {
 		builder.WriteString("- 替换方式：唯一匹配\n")
 	}
+	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result))))
+	return builder.String()
+}
+
+// renderAppendNote 渲染追加结果。
+func renderAppendNote(result noteSaveResult, dir string, faceID string, totalLines int) string {
+	var builder strings.Builder
+	builder.WriteString("## 追加面内容\n\n")
+	fmt.Fprintf(&builder, "- noteId：%s\n", result.Meta.ID)
+	fmt.Fprintf(&builder, "- dir：%s\n", dir)
+	fmt.Fprintf(&builder, "- faceId：%s\n", faceID)
+	fmt.Fprintf(&builder, "- 追加后该面共 %d 行\n", totalLines)
 	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result))))
 	return builder.String()
 }

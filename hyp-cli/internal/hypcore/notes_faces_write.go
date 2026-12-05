@@ -23,7 +23,102 @@ func runListFaceKinds(ctx context.Context, input ExecutionInput) ExecutionOutput
 		return s.fail("decode face kinds result", err, nil)
 	}
 	facts := []resultFact{intFact("count", len(kinds))}
-	return s.succeed(ActionListFaceKinds, renderFaceKinds(kinds), facts, map[string]any{"count": len(kinds)})
+	return s.succeed(ActionListFaceKinds, renderFaceKinds(kinds), facts, map[string]any{"count": len(kinds), "data": map[string]any{"kinds": kinds}})
+}
+
+// runListFaces 只读列出笔记的全部面：走 loadManifest，绝不改动 updatedAtMs、绝不写盘。
+// 提供 faceId 时只返回该面的详情，便于精确查看单个面的设置。
+func runListFaces(ctx context.Context, input ExecutionInput) ExecutionOutput {
+	s, err := openSession(input, ActionListFaces)
+	if err != nil {
+		return failure("open hyp session", err, ActionListFaces, "", nil)
+	}
+	dir, err := s.resolveNoteDir(ctx, input)
+	if err != nil {
+		return s.fail("parse list_faces request", err, nil)
+	}
+	faceFilter, err := stringArg(input, "faceId", false)
+	if err != nil {
+		return s.fail("parse list_faces request", err, nil)
+	}
+	manifest, err := s.loadManifest(ctx, dir)
+	if err != nil {
+		return s.fail("list faces", err, map[string]any{"dir": dir})
+	}
+	faceIDs := orderedFaceIDs(*manifest)
+	if faceFilter != "" {
+		if _, ok := manifest.Faces[faceFilter]; !ok {
+			return s.fail("list faces", coded(codeFaceNotFound, "笔记面不存在：%s（笔记 %s 的面：%s）", faceFilter, firstNonEmpty(manifest.ID, dir), strings.Join(faceIDs, "、")), map[string]any{"dir": dir, "noteId": manifest.ID, "faceId": faceFilter})
+		}
+		faceIDs = []string{faceFilter}
+	}
+	infos := make([]faceInfo, 0, len(faceIDs))
+	for _, faceID := range faceIDs {
+		face := manifest.Faces[faceID]
+		settings := face.Settings
+		if settings == nil {
+			settings = map[string]any{}
+		}
+		infos = append(infos, faceInfo{
+			FaceID:   faceID,
+			Kind:     face.Kind,
+			Title:    face.Title,
+			File:     face.File,
+			Settings: settings,
+		})
+	}
+	facts := []resultFact{intFact("faces", len(infos))}
+	if faceFilter != "" {
+		facts = append(facts, textFact("faceId", faceFilter))
+	}
+	metadata := map[string]any{
+		"noteId": manifest.ID,
+		"dir":    dir,
+		"count":  len(infos),
+		"data": map[string]any{
+			"noteId":      manifest.ID,
+			"dir":         dir,
+			"title":       manifest.Title,
+			"updatedAtMs": int64(manifest.UpdatedAtMs),
+			"faceOrder":   nonNilStrings(manifest.FaceOrder),
+			"faces":       infos,
+		},
+	}
+	return s.succeed(ActionListFaces, renderFaceList(manifest.Title, infos), facts, metadata)
+}
+
+// faceInfo 是只读面清单中的一个面条目。
+type faceInfo struct {
+	FaceID   string         `json:"faceId"`
+	Kind     string         `json:"kind"`
+	Title    string         `json:"title"`
+	File     string         `json:"file"`
+	Settings map[string]any `json:"settings"`
+}
+
+// renderFaceList 渲染面清单：逐个面给出标识、类型、标题、文件与当前设置。
+func renderFaceList(noteTitle string, infos []faceInfo) string {
+	var builder strings.Builder
+	builder.WriteString("## 面清单\n\n")
+	if noteTitle != "" {
+		fmt.Fprintf(&builder, "- 笔记：%s\n\n", noteTitle)
+	}
+	if len(infos) == 0 {
+		builder.WriteString("该笔记没有任何面。\n")
+		return builder.String()
+	}
+	for index, info := range infos {
+		fmt.Fprintf(&builder, "%d. %s（kind=%s，faceId=%s）\n", index+1, firstNonEmpty(info.Title, info.FaceID), info.Kind, info.FaceID)
+		if info.File != "" {
+			fmt.Fprintf(&builder, "   文件：%s\n", info.File)
+		}
+		if settings := renderFaceSettingsText(info.Settings); settings != "" {
+			fmt.Fprintf(&builder, "   设置：%s\n", settings)
+		} else {
+			builder.WriteString("   设置：（空）\n")
+		}
+	}
+	return builder.String()
 }
 
 // runSaveFaceOrder 调整面排序：提交新的面顺序（未列出的面自动补齐到末尾）。
@@ -32,7 +127,7 @@ func runSaveFaceOrder(ctx context.Context, input ExecutionInput) ExecutionOutput
 	if err != nil {
 		return failure("open hyp session", err, ActionSaveFaceOrder, "", nil)
 	}
-	dir, err := stringArg(input, "dir", true)
+	dir, err := s.resolveNoteDir(ctx, input)
 	if err != nil {
 		return s.fail("parse save_face_order request", err, nil)
 	}
@@ -43,7 +138,7 @@ func runSaveFaceOrder(ctx context.Context, input ExecutionInput) ExecutionOutput
 	if len(faceOrder) == 0 {
 		return s.fail("parse save_face_order request", fmt.Errorf("argument \"faceOrder\" must list at least one face id"), nil)
 	}
-	expectedVersion, err := numberArg(input, "expectedVersion")
+	expectedVersion, err := expectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse save_face_order request", err, nil)
 	}
@@ -74,7 +169,7 @@ func runSaveFaceSettings(ctx context.Context, input ExecutionInput) ExecutionOut
 	if err != nil {
 		return failure("open hyp session", err, ActionSaveFaceSettings, "", nil)
 	}
-	dir, err := stringArg(input, "dir", true)
+	dir, err := s.resolveNoteDir(ctx, input)
 	if err != nil {
 		return s.fail("parse save_face_settings request", err, nil)
 	}
@@ -89,7 +184,7 @@ func runSaveFaceSettings(ctx context.Context, input ExecutionInput) ExecutionOut
 	if _, ok := argumentValue(input, "settings"); !ok {
 		return s.fail("parse save_face_settings request", fmt.Errorf("argument \"settings\" is required"), nil)
 	}
-	expectedVersion, err := numberArg(input, "expectedVersion")
+	expectedVersion, err := expectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse save_face_settings request", err, nil)
 	}
@@ -120,13 +215,14 @@ func runSaveFaceSettings(ctx context.Context, input ExecutionInput) ExecutionOut
 }
 
 // runDeleteFace 删面：默认移入回收站，mode=permanent 时永久删除。
+// 永久删除不可恢复且不进回收站，必须显式 confirm=true，否则在发 RPC 之前快速失败。
 // 回收站中的面需在 HyperCortex 界面侧的回收站里恢复，工具集不提供恢复动作。
 func runDeleteFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	s, err := openSession(input, ActionDeleteFace)
 	if err != nil {
 		return failure("open hyp session", err, ActionDeleteFace, "", nil)
 	}
-	dir, err := stringArg(input, "dir", true)
+	dir, err := s.resolveNoteDir(ctx, input)
 	if err != nil {
 		return s.fail("parse delete_face request", err, nil)
 	}
@@ -142,6 +238,14 @@ func runDeleteFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if mode != "" && mode != "trash" && mode != "permanent" {
 		return s.fail("parse delete_face request", fmt.Errorf("argument \"mode\" must be one of trash, permanent"), nil)
 	}
+	confirm, err := boolArg(input, "confirm")
+	if err != nil {
+		return s.fail("parse delete_face request", err, nil)
+	}
+	if mode == "permanent" && !confirm {
+		return s.fail("delete face", coded(codeConfirmationRequired,
+			"永久删除不可恢复且不会进入回收站：请加 --yes（或 confirm: true）显式确认，或改用默认的 --mode trash 移入回收站"), map[string]any{"dir": dir, "faceId": faceID})
+	}
 
 	params := map[string]any{"packageDir": dir, "faceId": faceID}
 	setString(params, "mode", mode)
@@ -153,23 +257,43 @@ func runDeleteFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return s.fail("decode delete face result", err, nil)
 	}
+	remaining := orderedFaceIDs(result.Manifest)
 	version := noteResultVersion(result)
 	facts := []resultFact{
 		textFact("noteId", result.Meta.ID),
 		textFact("faceId", faceID),
 		numberFact("version", version),
+		intFact("remainingFaces", len(remaining)),
 	}
-	metadata := map[string]any{"noteId": result.Meta.ID, "faceId": faceID, "version": int64(version)}
-	return s.succeed(ActionDeleteFace, renderDeleteFace(result, dir, faceID, mode), facts, metadata)
+	metadata := map[string]any{
+		"noteId":           result.Meta.ID,
+		"dir":              dir,
+		"faceId":           faceID,
+		"version":          int64(version),
+		"remainingFaces":   len(remaining),
+		"remainingFaceIds": remaining,
+	}
+	content := renderDeleteFace(result, dir, faceID, mode, remaining)
+	return s.succeed(ActionDeleteFace, content, facts, metadata)
+}
+
+// publishAlreadyUpToDate 判断发布失败是否只是「内容与最新版本一致」：
+// 优先认后端错误码，其次认稳定文案，两种口径都视为幂等跳过而非失败。
+func publishAlreadyUpToDate(err error) bool {
+	if errorCode(err) == "ALREADY_UP_TO_DATE" {
+		return true
+	}
+	return strings.Contains(err.Error(), "无需重复发布")
 }
 
 // runPublishVersion 存版本快照：为笔记当前内容发布一个具名提交。
+// 内容与最新版本一致时按幂等成功返回（skipped=true），退出码为 0。
 func runPublishVersion(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	s, err := openSession(input, ActionPublishVersion)
 	if err != nil {
 		return failure("open hyp session", err, ActionPublishVersion, "", nil)
 	}
-	dir, err := stringArg(input, "dir", true)
+	dir, err := s.resolveNoteDir(ctx, input)
 	if err != nil {
 		return s.fail("parse publish_version request", err, nil)
 	}
@@ -179,6 +303,21 @@ func runPublishVersion(ctx context.Context, input ExecutionInput) ExecutionOutpu
 	}
 	raw, err := s.client.call(ctx, "hypercortex.notes.versions.publish", map[string]any{"packageDir": dir, "commitName": commitName})
 	if err != nil {
+		if publishAlreadyUpToDate(err) {
+			facts := []resultFact{
+				textFact("dir", dir),
+				textFact("commitName", commitName),
+				textFact("skipped", "true"),
+				textFact("code", "ALREADY_UP_TO_DATE"),
+			}
+			metadata := map[string]any{
+				"dir":        dir,
+				"commitName": commitName,
+				"skipped":    true,
+				"code":       "ALREADY_UP_TO_DATE",
+			}
+			return s.succeed(ActionPublishVersion, renderPublishSkipped(dir, commitName), facts, metadata)
+		}
 		return s.fail("publish version", err, map[string]any{"dir": dir})
 	}
 	var summary noteVersionSummary
@@ -192,7 +331,7 @@ func runPublishVersion(ctx context.Context, input ExecutionInput) ExecutionOutpu
 	if summary.CreatedAtMs > 0 {
 		facts = append(facts, numberFact("createdAtMs", summary.CreatedAtMs))
 	}
-	metadata := map[string]any{"dir": dir, "versionId": summary.VersionID, "commitName": summary.CommitName}
+	metadata := map[string]any{"dir": dir, "versionId": summary.VersionID, "commitName": summary.CommitName, "skipped": false}
 	return s.succeed(ActionPublishVersion, renderPublishVersion(dir, summary), facts, metadata)
 }
 
@@ -279,8 +418,8 @@ func renderFaceSettings(result noteSaveResult, dir string, faceID string, settin
 	return builder.String()
 }
 
-// renderDeleteFace 渲染删面结果。
-func renderDeleteFace(result noteSaveResult, dir string, faceID string, mode string) string {
+// renderDeleteFace 渲染删面结果：给出剩余面数（删到 0 面时醒目警告）与救援路径。
+func renderDeleteFace(result noteSaveResult, dir string, faceID string, mode string, remaining []string) string {
 	var builder strings.Builder
 	builder.WriteString("## 删除面\n\n")
 	fmt.Fprintf(&builder, "- noteId：%s\n", result.Meta.ID)
@@ -289,9 +428,18 @@ func renderDeleteFace(result noteSaveResult, dir string, faceID string, mode str
 	if mode == "permanent" {
 		builder.WriteString("- 删除方式：永久删除\n")
 	} else {
-		builder.WriteString("- 删除方式：移入回收站（恢复需在 HyperCortex 界面侧的回收站操作）\n")
+		builder.WriteString("- 删除方式：移入回收站\n")
+	}
+	fmt.Fprintf(&builder, "- 剩余面：%d", len(remaining))
+	if len(remaining) > 0 {
+		builder.WriteString("（" + strings.Join(remaining, "、") + "）")
+	}
+	builder.WriteString("\n")
+	if len(remaining) == 0 {
+		builder.WriteString("- ⚠ 警告：该笔记已没有任何面！\n")
 	}
 	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result))))
+	builder.WriteString("- 救援：--mode trash 删除的面可在 HyperCortex 界面回收站恢复；历史内容可用 hyp version list / read 找回\n")
 	return builder.String()
 }
 
@@ -305,5 +453,15 @@ func renderPublishVersion(dir string, summary noteVersionSummary) string {
 	if stamp := displayTime(summary.CreatedAtMs); stamp != "" {
 		fmt.Fprintf(&builder, "- 发布时间：%s\n", stamp)
 	}
+	return builder.String()
+}
+
+// renderPublishSkipped 渲染幂等跳过的发布结果：当前内容与最新版本一致，未重复发布。
+func renderPublishSkipped(dir string, commitName string) string {
+	var builder strings.Builder
+	builder.WriteString("## 版本快照（已跳过）\n\n")
+	fmt.Fprintf(&builder, "- dir：%s\n", dir)
+	fmt.Fprintf(&builder, "- 提交名：%s\n", commitName)
+	builder.WriteString("- 结果：当前内容与最新发布版本一致，已跳过重复发布（code=ALREADY_UP_TO_DATE）\n")
 	return builder.String()
 }

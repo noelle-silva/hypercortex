@@ -43,9 +43,15 @@ func runSearchNotes(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if err != nil {
 		return s.fail("parse search_notes request", err, nil)
 	}
+	if _, provided := argumentValue(input, "limit"); provided && limit <= 0 {
+		return s.fail("parse search_notes request", coded(codeInvalidArgument, "argument \"limit\" must be a positive integer"), nil)
+	}
 	offset, err := intArg(input, "offset")
 	if err != nil {
 		return s.fail("parse search_notes request", err, nil)
+	}
+	if _, provided := argumentValue(input, "offset"); provided && offset < 0 {
+		return s.fail("parse search_notes request", coded(codeInvalidArgument, "argument \"offset\" must be zero or a positive integer"), nil)
 	}
 
 	params := map[string]any{}
@@ -65,6 +71,9 @@ func runSearchNotes(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return s.fail("decode search result", err, nil)
 	}
+	if result.Items == nil {
+		result.Items = []noteSearchHit{}
+	}
 
 	facts := []resultFact{intFact("count", len(result.Items)), intFact("total", result.Total)}
 	// 信息条回显本次实际生效的面类型筛选；未筛选时给可选项清单，二者都是真话。
@@ -73,105 +82,131 @@ func runSearchNotes(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	} else if kinds := faceKindNames(result.Kinds); len(kinds) > 0 {
 		facts = append(facts, textFact("searchableKinds", strings.Join(kinds, ",")))
 	}
-	if limit > 0 && offset+len(result.Items) < result.Total {
-		facts = append(facts, intFact("nextOffset", offset+len(result.Items)))
+	nextOffset := 0
+	if offset+len(result.Items) < result.Total {
+		nextOffset = offset + len(result.Items)
+		facts = append(facts, intFact("nextOffset", nextOffset))
 	}
-	metadata := map[string]any{"count": len(result.Items), "total": result.Total}
-	if limit > 0 {
-		metadata["limit"] = limit
+	// metadata 始终回显传入的分页参数，调用方无需自行记忆请求值。
+	metadata := map[string]any{
+		"count":  len(result.Items),
+		"total":  result.Total,
+		"limit":  limit,
+		"offset": offset,
 	}
-	if offset > 0 {
-		metadata["offset"] = offset
-	}
-	if limit > 0 && offset+len(result.Items) < result.Total {
-		metadata["nextOffset"] = offset + len(result.Items)
+	if nextOffset > 0 {
+		metadata["nextOffset"] = nextOffset
 	}
 	if folderID != "" {
 		metadata["folderId"] = folderID
 	}
+	data := map[string]any{
+		"query":      query,
+		"fields":     nonEmptyStrings(fields),
+		"faceKinds":  nonEmptyStrings(result.AppliedFaceKinds),
+		"folderId":   folderID,
+		"total":      result.Total,
+		"limit":      limit,
+		"offset":     offset,
+		"nextOffset": nextOffset,
+		"kinds":      result.Kinds,
+		"items":      result.Items,
+	}
+	metadata["data"] = data
 	return s.succeed(ActionSearchNotes, renderNoteSearch(result, query), facts, metadata)
 }
 
 // runReadNote 读取某篇笔记：笔记自身信息与全部面的正文；
 // 支持按行续读：offset 为 1 基全局行号（跨面连续），limit 为本次最多返回的行数。
+// 笔记可用 dir 或 noteId 寻址；只提供 noteId 时经搜索索引精确解析出目录。
 func runReadNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	s, err := openSession(input, ActionReadNote)
 	if err != nil {
 		return failure("open hyp session", err, ActionReadNote, "", nil)
 	}
-	dir, err := stringArg(input, "dir", true)
+	dir, err := s.resolveNoteDir(ctx, input)
 	if err != nil {
 		return s.fail("parse read_note request", err, nil)
 	}
-	offset, err := intArg(input, "offset")
+	offset, limit, err := readWindowArgs(input)
 	if err != nil {
 		return s.fail("parse read_note request", err, nil)
 	}
-	if _, provided := argumentValue(input, "offset"); provided && offset < 1 {
-		return s.fail("parse read_note request", fmt.Errorf("argument \"offset\" must be greater than zero"), nil)
-	}
-	if offset < 1 {
-		offset = 1
-	}
-	limit, err := intArg(input, "limit")
-	if err != nil {
-		return s.fail("parse read_note request", err, nil)
-	}
-	if _, provided := argumentValue(input, "limit"); provided && limit < 1 {
-		return s.fail("parse read_note request", fmt.Errorf("argument \"limit\" must be greater than zero"), nil)
-	}
-	manifestRaw, err := s.client.call(ctx, "hypercortex.notes.loadManifest", map[string]any{"packageDir": dir})
+	manifest, err := s.loadManifest(ctx, dir)
 	if err != nil {
 		return s.fail("read note", err, map[string]any{"dir": dir})
 	}
-	var manifest noteManifest
-	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
-		return s.fail("decode note", err, map[string]any{"dir": dir})
-	}
-	faceIDs := orderedFaceIDs(manifest)
-	docs := make([]noteFaceDoc, 0, len(faceIDs))
-	for _, faceID := range faceIDs {
-		faceRaw, err := s.client.call(ctx, "hypercortex.notes.loadFace", map[string]any{"packageDir": dir, "faceId": faceID})
+	docs := make([]noteFaceDoc, 0)
+	for _, faceID := range orderedFaceIDs(*manifest) {
+		doc, err := s.loadFaceDoc(ctx, dir, faceID)
 		if err != nil {
 			return s.fail("read note face", err, map[string]any{"dir": dir, "faceId": faceID})
-		}
-		var doc noteFaceDoc
-		if err := json.Unmarshal(faceRaw, &doc); err != nil {
-			return s.fail("decode note face", err, map[string]any{"dir": dir, "faceId": faceID})
 		}
 		docs = append(docs, doc)
 	}
 	sections, total := buildNoteSections(docs)
-	body, returned, nextOffset := renderNoteWindow(manifest, sections, total, dir, offset, limit, s.maxOutput)
-	facts := []resultFact{intFact("faces", len(docs)), intFact("lines", returned)}
-	if nextOffset > 0 {
-		facts = append(facts, intFact("nextOffset", nextOffset), textFact("truncated", "true"))
+	window := renderBodyWindow(noteHeaderLines(*manifest, dir, total, offset), sections, total, offset, limit, s.maxOutput, "（没有可读的正文内容）")
+	if window.BudgetErr != nil {
+		return s.fail("read note", window.BudgetErr, map[string]any{
+			"dir":                     dir,
+			"noteId":                  manifest.ID,
+			"suggestedMinOutputChars": window.SuggestedBudget,
+		})
 	}
-	metadata := map[string]any{"noteId": manifest.ID, "dir": dir, "faceCount": len(docs), "lines": returned}
-	if offset > 1 {
-		metadata["offset"] = offset
+
+	facts := []resultFact{intFact("faces", len(docs)), intFact("lines", window.Returned), intFact("totalLines", total)}
+	if window.NextOffset > 0 {
+		facts = append(facts, intFact("nextOffset", window.NextOffset), textFact("truncated", "true"))
+	}
+	metadata := map[string]any{
+		"noteId":     manifest.ID,
+		"dir":        dir,
+		"faceCount":  len(docs),
+		"lines":      window.Returned,
+		"totalLines": total,
+		"offset":     offset,
+		"faces":      faceWindowInfos(sections),
 	}
 	if limit > 0 {
 		metadata["limit"] = limit
 	}
-	if nextOffset > 0 {
-		metadata["nextOffset"] = nextOffset
+	if window.NextOffset > 0 {
+		metadata["nextOffset"] = window.NextOffset
 		metadata["truncated"] = true
+	}
+	if window.BlankOnly {
+		metadata["blankOnly"] = true
 	}
 	if manifest.UpdatedAtMs > 0 {
 		metadata["updatedAtMs"] = int64(manifest.UpdatedAtMs)
 	}
-	return s.succeed(ActionReadNote, body, facts, metadata)
+	metadata["data"] = map[string]any{
+		"noteId":        manifest.ID,
+		"dir":           dir,
+		"title":         manifest.Title,
+		"description":   manifest.Description,
+		"tags":          nonNilStrings(manifest.Tags),
+		"updatedAtMs":   int64(manifest.UpdatedAtMs),
+		"totalLines":    total,
+		"offset":        offset,
+		"returnedLines": window.Returned,
+		"nextOffset":    window.NextOffset,
+		"blankOnly":     window.BlankOnly,
+		"faces":         faceWindowInfos(sections),
+		"rawContent":    window.RawContent,
+	}
+	return s.succeed(ActionReadNote, window.Body, facts, metadata)
 }
 
 // runNoteRelations 查看引用 / 被引用关系：关注笔记、半径与方向都是同一个接口的参数；
 // 大图可用 section（nodes / edges）单独翻节点表或边表，配合 limit / offset 分段读取。
+// 关注笔记可用 noteId 直接指定，也可用 dir 由笔记清单解析出 noteId。
 func runNoteRelations(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	s, err := openSession(input, ActionNoteRelations)
 	if err != nil {
 		return failure("open hyp session", err, ActionNoteRelations, "", nil)
 	}
-	noteID, err := stringArg(input, "noteId", true)
+	noteID, err := s.resolveNoteID(ctx, input)
 	if err != nil {
 		return s.fail("parse note_relations request", err, nil)
 	}
@@ -232,14 +267,45 @@ func runNoteRelations(ctx context.Context, input ExecutionInput) ExecutionOutput
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return s.fail("decode relations result", err, map[string]any{"noteId": noteID})
 	}
+	if result.Nodes == nil {
+		result.Nodes = []refRelationNode{}
+	}
+	if result.Edges == nil {
+		result.Edges = []refRelationEdge{}
+	}
 	facts := []resultFact{intFact("nodes", len(result.Nodes)), intFact("edges", len(result.Edges))}
 	metadata := map[string]any{"noteId": noteID, "nodes": len(result.Nodes), "edges": len(result.Edges)}
+	data := map[string]any{
+		"noteId":    noteID,
+		"radius":    effectiveRelationRadius(radius),
+		"direction": firstNonEmpty(direction, "both"),
+		"nodes":     result.Nodes,
+		"edges":     result.Edges,
+	}
+	metadata["data"] = data
 	if section == "" {
 		return s.succeed(ActionNoteRelations, renderRelations(result, noteID, radius, direction), facts, metadata)
 	}
 	entries, label := relationSectionEntries(result, section)
-	body, returned, nextOffset := renderRelationSection(s, noteID, radius, direction, entries, label, offset, limit)
+	body, returned, nextOffset, budgetErr := renderRelationSection(s.maxOutput, noteID, radius, direction, entries, label, offset, limit)
+	if budgetErr != nil {
+		return s.fail("query note relations", budgetErr, map[string]any{"noteId": noteID, "section": section})
+	}
+	data["section"] = section
+	data["offset"] = offset
+	data["count"] = returned
+	if nextOffset > 0 {
+		data["nextOffset"] = nextOffset
+	}
 	return relationsSectionOutput(s, metadata, facts, section, body, returned, offset, nextOffset)
+}
+
+// effectiveRelationRadius 返回实际生效的地下半径：未指定时按接口缺省 1 跳。
+func effectiveRelationRadius(radius int) int {
+	if radius < 1 {
+		return 1
+	}
+	return radius
 }
 
 // relationSectionEntries 把节点表或边表渲染为条目行，并给出该部分的中文名。
@@ -261,23 +327,19 @@ func relationSectionEntries(result refRelationResult, section string) ([]string,
 }
 
 // renderRelationSection 在正文预算内渲染分段窗口；返回正文、返回条数与下一条序号（无更多为 0）。
-func renderRelationSection(s session, noteID string, radius int, direction string, entries []string, label string, offset int, limit int) (string, int, int) {
+// 预算连分段头部都装不下时返回 OUTPUT_BUDGET_TOO_SMALL，绝不返回无法推进的 nextOffset。
+func renderRelationSection(budget int, noteID string, radius int, direction string, entries []string, label string, offset int, limit int) (string, int, int, error) {
 	total := len(entries)
 	windowEnd := total
 	if limit > 0 && offset+limit-1 < windowEnd {
 		windowEnd = offset + limit - 1
 	}
-	packer := newLinePacker(s.maxOutput)
+	packer := newLinePacker(budget)
 	header := relationsHeaderLines(noteID, radius, direction)
 	for _, line := range header {
 		if !packer.tryAppend(line) {
-			// 预算连头部都装不下：按行边界如实截断，并指示从本次起点续读。
-			body, _ := truncateBody(strings.Join(header, "\n"), s.maxOutput)
-			nextOffset := offset
-			if offset > total {
-				nextOffset = 0
-			}
-			return body, 0, nextOffset
+			required := runeCount(strings.Join(header, "\n")) + outputBudgetMargin
+			return "", 0, 0, budgetTooSmallError(budget, required)
 		}
 	}
 
@@ -297,14 +359,18 @@ func renderRelationSection(s session, noteID string, radius int, direction strin
 				lastIndex = index
 			}
 		}
+		if returned == 0 {
+			required := runeCount(strings.Join(append(header, fmt.Sprintf("### %s（共 %d）", label, total), entries[offset-1]), "\n")) + outputBudgetMargin
+			return "", 0, 0, budgetTooSmallError(budget, required)
+		}
 	} else {
-		packer.tryAppend("（没有更多内容）")
+		packer.tryAppend(fmt.Sprintf("（共 %d 条，请求的起始序号 %d 超出范围）", total, offset))
 	}
 	nextOffset := 0
-	if lastIndex < total {
+	if returned > 0 && lastIndex < total {
 		nextOffset = lastIndex + 1
 	}
-	return packer.text(), returned, nextOffset
+	return packer.text(), returned, nextOffset, nil
 }
 
 func relationsSectionOutput(s session, metadata map[string]any, facts []resultFact, section string, body string, returned int, offset int, nextOffset int) ExecutionOutput {
@@ -418,7 +484,12 @@ func contentLines(doc noteFaceDoc) []string {
 	if !doc.Exists {
 		return nil
 	}
-	content := strings.ReplaceAll(doc.Content, "\r\n", "\n")
+	return textLines(doc.Content)
+}
+
+// textLines 把正文文本拆成行：统一换行，去掉文件末尾换行产生的空尾行。
+func textLines(content string) []string {
+	content = strings.ReplaceAll(content, "\r\n", "\n")
 	content = strings.TrimSuffix(content, "\n")
 	if content == "" {
 		return nil
@@ -426,32 +497,110 @@ func contentLines(doc noteFaceDoc) []string {
 	return strings.Split(content, "\n")
 }
 
-// renderNoteWindow 渲染续读窗口：正文按行取 [offset, 窗口末]，并在正文预算内装行；
-// 信息条不计入预算、永久完整。返回正文、返回行数与下一行号（没有更多内容时为 0）。
-func renderNoteWindow(manifest noteManifest, sections []noteSection, total int, dir string, offset int, limit int, budget int) (string, int, int) {
+// faceWindowInfo 是面在续读行流中的结构化位置：startLine / endLine 为 1 基闭区间，
+// 空面的 endLine 为 startLine-1（空区间）。
+type faceWindowInfo struct {
+	FaceID    string         `json:"faceId"`
+	Kind      string         `json:"kind"`
+	Title     string         `json:"title"`
+	Empty     bool           `json:"empty"`
+	Settings  map[string]any `json:"settings"`
+	StartLine int            `json:"startLine"`
+	EndLine   int            `json:"endLine"`
+}
+
+func faceWindowInfos(sections []noteSection) []faceWindowInfo {
+	out := make([]faceWindowInfo, 0, len(sections))
+	for _, section := range sections {
+		settings := section.doc.Face.Settings
+		if settings == nil {
+			settings = map[string]any{}
+		}
+		info := faceWindowInfo{
+			FaceID:    firstNonEmpty(section.doc.Face.ID, section.doc.ID),
+			Kind:      section.doc.Face.Kind,
+			Title:     section.doc.Face.Title,
+			Empty:     len(section.lines) == 0,
+			Settings:  settings,
+			StartLine: section.startLine,
+			EndLine:   section.startLine + len(section.lines) - 1,
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+// outputBudgetMargin 是「最小可读预算」之外预留的余量：让续读窗口还能再装一两行正文。
+const outputBudgetMargin = 32
+
+// bodyWindow 是一次续读窗口的渲染结果。
+type bodyWindow struct {
+	Body            string
+	Returned        int
+	NextOffset      int
+	RawContent      string
+	BlankOnly       bool
+	BudgetErr       error
+	SuggestedBudget int
+	rawLines        []string
+}
+
+// renderBodyWindow 在正文预算内渲染 [offset, 窗口末] 的行窗口：
+//   - 头部装不下，或合法窗口内一行正文都装不下时，返回 OUTPUT_BUDGET_TOO_SMALL，
+//     绝不返回 <= offset 的 nextOffset（否则调用方会死循环）；
+//   - 空面显式渲染段落头 +（空），保证渲染的面标题数与面总数一致；
+//   - offset 超出正文范围时在正文中明确写出总行数。
+func renderBodyWindow(headerLines []string, sections []noteSection, total int, offset int, limit int, budget int, emptyBodyText string) bodyWindow {
+	packer := newLinePacker(budget)
+	for _, line := range headerLines {
+		if !packer.tryAppend(line) {
+			return budgetWindowFailure(headerLines, sections, total, offset, limit, budget)
+		}
+	}
+
 	windowEnd := total
 	if limit > 0 && offset+limit-1 < windowEnd {
 		windowEnd = offset + limit - 1
 	}
-	packer := newLinePacker(budget)
 
-	headerLines := noteHeaderLines(manifest, dir, total, offset)
-	for _, line := range headerLines {
-		if !packer.tryAppend(line) {
-			// 预算连头部都装不下：按行边界如实截断，并指示从本次起点续读。
-			header, _ := truncateBody(strings.Join(headerLines, "\n"), budget)
-			return header, 0, offset
+	if total == 0 || offset > total {
+		// 空笔记：仍然逐个渲染空面段落头，让面标题数与面总数一致；
+		// 结束语装不下说明预算连「无正文可读」都表达不了，按预算过小快速失败。
+		if total == 0 {
+			for _, section := range sections {
+				if !packer.tryAppend(sectionHeader(section, len(sections), false)) || !packer.tryAppend("（空）") {
+					return budgetWindowFailure(headerLines, sections, total, offset, limit, budget)
+				}
+			}
+			if !packer.tryAppend(emptyBodyText) {
+				return budgetWindowFailure(headerLines, sections, total, offset, limit, budget)
+			}
+		} else if !packer.tryAppend(outOfRangeText(total, offset)) {
+			return budgetWindowFailure(headerLines, sections, total, offset, limit, budget)
 		}
+		return bodyWindow{Body: packer.text()}
 	}
 
-	returned := 0
+	result := bodyWindow{}
 	lastLine := offset - 1
+	blankOnly := true
+	finalWindow := windowEnd >= total
 	for _, section := range sections {
 		if len(section.lines) == 0 {
+			// 空面没有正文行，以下一条正文行号为其逻辑锚点：锚点落入窗口时显式渲染；
+			// 读到最后（含把整篇读完的末窗口）时，末尾空面也一并渲染。
+			anchor := section.startLine
+			if anchor < offset || (anchor > windowEnd && !(finalWindow && anchor <= total+1)) {
+				continue
+			}
+			if !packer.tryAppend(sectionHeader(section, len(sections), false)) || !packer.tryAppend("（空）") {
+				break
+			}
 			continue
 		}
+		sectionEnd := section.startLine + len(section.lines) - 1
 		interStart := max(offset, section.startLine)
-		interEnd := min(windowEnd, section.startLine+len(section.lines)-1)
+		interEnd := min(windowEnd, sectionEnd)
 		if interStart > interEnd {
 			continue
 		}
@@ -460,11 +609,16 @@ func renderNoteWindow(manifest noteManifest, sections []noteSection, total int, 
 		}
 		full := true
 		for global := interStart; global <= interEnd; global++ {
-			if !packer.tryAppend(section.lines[global-section.startLine]) {
+			line := section.lines[global-section.startLine]
+			if !packer.tryAppend(line) {
 				full = false
 				break
 			}
-			returned++
+			result.Returned++
+			if blankOnly && strings.TrimSpace(line) != "" {
+				blankOnly = false
+			}
+			result.rawLines = append(result.rawLines, line)
 			lastLine = global
 		}
 		if !full {
@@ -472,23 +626,93 @@ func renderNoteWindow(manifest noteManifest, sections []noteSection, total int, 
 		}
 	}
 
-	if total == 0 {
-		packer.tryAppend("（没有可读的正文内容）")
-	} else if returned == 0 && offset > total {
-		packer.tryAppend("（没有更多内容）")
+	if result.Returned == 0 {
+		return budgetWindowFailure(headerLines, sections, total, offset, limit, budget)
 	}
-	nextOffset := 0
+	result.Body = packer.text()
+	result.RawContent = strings.Join(result.rawLines, "\n")
+	result.BlankOnly = blankOnly
 	if lastLine < total {
-		nextOffset = lastLine + 1
+		result.NextOffset = lastLine + 1
 	}
-	return packer.text(), returned, nextOffset
+	return result
+}
+
+// outOfRangeText 是 offset 超出正文范围时的明确说明：写出总行数与请求起点。
+func outOfRangeText(total int, offset int) string {
+	return fmt.Sprintf("（共 %d 行，请求的起始行 %d 超出范围）", total, offset)
+}
+
+func budgetWindowFailure(headerLines []string, sections []noteSection, total int, offset int, limit int, budget int) bodyWindow {
+	required := minimalProgressChars(headerLines, sections, total, offset, limit) + outputBudgetMargin
+	return bodyWindow{BudgetErr: budgetTooSmallError(budget, required), SuggestedBudget: required}
+}
+
+// minimalProgressChars 计算「头部 + 面段落头 + 一行正文」的最小字符数：
+// 低于该预算时任何续读窗口都无法推进，属于必须快速失败的预算错误。
+func minimalProgressChars(headerLines []string, sections []noteSection, total int, offset int, limit int) int {
+	lines := append([]string{}, headerLines...)
+	if total > 0 && offset <= total {
+		windowEnd := total
+		if limit > 0 && offset+limit-1 < windowEnd {
+			windowEnd = offset + limit - 1
+		}
+		for _, section := range sections {
+			if len(section.lines) == 0 {
+				continue
+			}
+			sectionEnd := section.startLine + len(section.lines) - 1
+			interStart := max(offset, section.startLine)
+			interEnd := min(windowEnd, sectionEnd)
+			if interStart > interEnd {
+				continue
+			}
+			lines = append(lines, sectionHeader(section, len(sections), interStart > section.startLine), section.lines[interStart-section.startLine])
+			break
+		}
+	}
+	return runeCount(strings.Join(lines, "\n"))
+}
+
+// budgetTooSmallError 构造 OUTPUT_BUDGET_TOO_SMALL：明确告知当前预算、最小可读预算与修复方式。
+func budgetTooSmallError(budget int, suggested int) error {
+	return coded(codeOutputBudgetTooSmall,
+		"--max-output-chars 预算过小：当前预算 %d 字符，头部元信息与最小正文片段至少需要 %d 字符；请将 --max-output-chars 调整到至少 %d",
+		budget, suggested-outputBudgetMargin, suggested)
+}
+
+// runeCount 统计文本的字符数（rune 数），与输出预算口径一致。
+func runeCount(text string) int {
+	return len([]rune(text))
+}
+
+// readWindowArgs 解析并校验续读窗口参数：offset 为 1 基行号（默认 1），limit 为本次最多行数（默认不限）。
+func readWindowArgs(input ExecutionInput) (int, int, error) {
+	offset, err := intArg(input, "offset")
+	if err != nil {
+		return 0, 0, err
+	}
+	if _, provided := argumentValue(input, "offset"); provided && offset < 1 {
+		return 0, 0, fmt.Errorf("argument \"offset\" must be greater than zero")
+	}
+	if offset < 1 {
+		offset = 1
+	}
+	limit, err := intArg(input, "limit")
+	if err != nil {
+		return 0, 0, err
+	}
+	if _, provided := argumentValue(input, "limit"); provided && limit < 1 {
+		return 0, 0, fmt.Errorf("argument \"limit\" must be greater than zero")
+	}
+	return offset, limit, nil
 }
 
 // noteHeaderLines 给出笔记头部：从头读给完整信息；续读只给一行定位头，省正文预算。
 func noteHeaderLines(manifest noteManifest, dir string, total int, offset int) []string {
 	title := firstNonEmpty(manifest.Title, "未命名")
 	if offset > 1 {
-		return []string{fmt.Sprintf("## 笔记：%s（续读自第 %d 行）", title, offset)}
+		return []string{fmt.Sprintf("## 笔记：%s（续读自第 %d 行，共 %d 行）", title, offset, total)}
 	}
 	lines := []string{fmt.Sprintf("## 笔记：%s", title), ""}
 	lines = append(lines, "- id："+manifest.ID, "- dir："+dir)
@@ -564,4 +788,113 @@ func formatRelationEdge(edge refRelationEdge) string {
 		to += "（faceId=" + edge.ToFaceID + "）"
 	}
 	return from + " → " + to
+}
+
+// resolveNoteDir 统一 dir / noteId 寻址：dir 优先；只给 noteId 时经搜索索引精确解析目录。
+func (s session) resolveNoteDir(ctx context.Context, input ExecutionInput) (string, error) {
+	dir, err := stringArg(input, "dir", false)
+	if err != nil {
+		return "", err
+	}
+	if dir != "" {
+		return dir, nil
+	}
+	noteID, err := stringArg(input, "noteId", false)
+	if err != nil {
+		return "", err
+	}
+	if noteID == "" {
+		return "", fmt.Errorf("argument \"dir\" is required（也可改用 --note-id 由搜索索引精确解析目录）")
+	}
+	return s.resolveDirByNoteID(ctx, noteID)
+}
+
+// resolveNoteID 统一 noteId / dir 寻址：noteId 优先；只给 dir 时读取笔记清单取 noteId。
+func (s session) resolveNoteID(ctx context.Context, input ExecutionInput) (string, error) {
+	noteID, err := stringArg(input, "noteId", false)
+	if err != nil {
+		return "", err
+	}
+	if noteID != "" {
+		return noteID, nil
+	}
+	dir, err := stringArg(input, "dir", false)
+	if err != nil {
+		return "", err
+	}
+	if dir == "" {
+		return "", fmt.Errorf("argument \"noteId\" is required（也可改用 --dir 由笔记清单解析 noteId）")
+	}
+	manifest, err := s.loadManifest(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(manifest.ID) == "" {
+		return "", fmt.Errorf("笔记清单缺少 id：%s", dir)
+	}
+	return manifest.ID, nil
+}
+
+// resolveDirByNoteID 通过搜索索引按笔记 id 精确解析目录；找不到时报 NOTE_NOT_FOUND。
+func (s session) resolveDirByNoteID(ctx context.Context, noteID string) (string, error) {
+	const pageSize = 100
+	offset := 0
+	for {
+		raw, err := s.client.call(ctx, "hypercortex.search.query", map[string]any{
+			"query":  noteID,
+			"limit":  pageSize,
+			"offset": offset,
+		})
+		if err != nil {
+			return "", err
+		}
+		var result noteSearchResult
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return "", fmt.Errorf("解析搜索索引结果失败：%w", err)
+		}
+		for _, item := range result.Items {
+			if item.NoteID == noteID {
+				return item.Dir, nil
+			}
+		}
+		offset += len(result.Items)
+		if len(result.Items) == 0 || offset >= result.Total {
+			break
+		}
+	}
+	return "", coded(codeNoteNotFound, "笔记不存在：%s（已按笔记 id 在搜索索引中精确查找）", noteID)
+}
+
+// loadManifest 读取笔记清单（不存在时由后端报错）：只读，不产生任何写入副作用。
+func (s session) loadManifest(ctx context.Context, dir string) (*noteManifest, error) {
+	raw, err := s.client.call(ctx, "hypercortex.notes.loadManifest", map[string]any{"packageDir": dir})
+	if err != nil {
+		return nil, err
+	}
+	var manifest noteManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return nil, err
+	}
+	return &manifest, nil
+}
+
+// loadFaceDoc 读取单个面的文档（清单 + 正文）。
+func (s session) loadFaceDoc(ctx context.Context, dir string, faceID string) (noteFaceDoc, error) {
+	raw, err := s.client.call(ctx, "hypercortex.notes.loadFace", map[string]any{"packageDir": dir, "faceId": faceID})
+	if err != nil {
+		return noteFaceDoc{}, err
+	}
+	var doc noteFaceDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return noteFaceDoc{}, err
+	}
+	return doc, nil
+}
+
+// nonNilStrings 把 nil 字符串切片归一为空切片：JSON 输出中保持 [] 而非 null。
+func nonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }

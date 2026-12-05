@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	// 读动作（10 项）
+	// 读动作（12 项）
 	ActionSearchNotes   = "search_notes"
 	ActionReadNote      = "read_note"
 	ActionNoteRelations = "note_relations"
@@ -22,12 +22,15 @@ const (
 	ActionListTrash     = "list_trash"
 	ActionListVersions  = "list_versions"
 	ActionReadVersion   = "read_version"
+	ActionListFaces     = "list_faces"
+	ActionDiffVersions  = "diff_versions"
 
-	// 写动作（16 项）
+	// 写动作（17 项）
 	ActionListFaceKinds        = "list_face_kinds"
 	ActionCreateNote           = "create_note"
 	ActionWriteNote            = "write_note"
 	ActionPatchFace            = "patch_face"
+	ActionAppendNote           = "append_note"
 	ActionSaveFaceOrder        = "save_face_order"
 	ActionSaveFaceSettings     = "save_face_settings"
 	ActionDeleteFace           = "delete_face"
@@ -42,7 +45,16 @@ const (
 	ActionMoveFavoriteItem     = "move_favorite_item"
 )
 
-// AllActions 返回全部 26 个受支持动作的稳定有序列表。
+// 笔记、面与版本动作的局部错误码：文案可改，码不变，供调用方程序化区分。
+const (
+	codeInvalidArgument      = "INVALID_ARGUMENT"
+	codeNoteNotFound         = "NOTE_NOT_FOUND"
+	codeFaceNotFound         = "FACE_NOT_FOUND"
+	codeConfirmationRequired = "CONFIRMATION_REQUIRED"
+	codeOutputBudgetTooSmall = "OUTPUT_BUDGET_TOO_SMALL"
+)
+
+// AllActions 返回全部 29 个受支持动作的稳定有序列表。
 func AllActions() []string {
 	out := make([]string, 0, len(actionArgumentNames))
 	for action := range actionArgumentNames {
@@ -52,31 +64,47 @@ func AllActions() []string {
 	return out
 }
 
+// ActionParamNames 返回某个动作允许的「动作专属」参数名（声明顺序的副本）。
+// 公共参数（action / repo / maxOutputChars / timeoutMs / description）对全部动作都合法，
+// 因此不在返回值中重复；动作名大小写不敏感。
+func ActionParamNames(action string) ([]string, bool) {
+	names, ok := actionArgumentNames[strings.ToLower(strings.TrimSpace(action))]
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, len(names))
+	copy(out, names)
+	return out, true
+}
+
 // actionArgumentNames 是每个动作允许的参数名清单（公共参数除外）：分发前统一校验，
 // 未知参数快速失败，杜绝「传了但没生效」的静默忽略。
 var actionArgumentNames = map[string][]string{
-	// 读动作（10 项）
+	// 读动作（12 项）
 	ActionSearchNotes:   {"query", "fields", "faceKinds", "folderId", "updatedFromMs", "updatedToMs", "limit", "offset"},
-	ActionReadNote:      {"dir", "offset", "limit"},
-	ActionNoteRelations: {"noteId", "radius", "direction", "section", "limit", "offset"},
+	ActionReadNote:      {"dir", "noteId", "offset", "limit"},
+	ActionNoteRelations: {"dir", "noteId", "radius", "direction", "section", "limit", "offset"},
 	ActionListFavorites: {},
 	ActionListRepos:     {},
 	ActionSearchAssets:  {"query", "fields", "kind", "sizeFrom", "sizeTo", "updatedFromMs", "updatedToMs", "limit", "offset"},
 	ActionListAssets:    {"limit", "offset"},
 	ActionListTrash:     {},
-	ActionListVersions:  {"dir"},
-	ActionReadVersion:   {"dir", "versionId", "offset", "limit"},
+	ActionListVersions:  {"dir", "noteId", "limit"},
+	ActionReadVersion:   {"dir", "noteId", "versionId", "offset", "limit"},
+	ActionListFaces:     {"dir", "noteId", "faceId"},
+	ActionDiffVersions:  {"dir", "noteId", "from", "to"},
 
-	// 写动作（16 项）
+	// 写动作（17 项）
 	ActionListFaceKinds:        {},
-	ActionCreateNote:           {"title", "noteDescription", "tags", "faceKinds"},
+	ActionCreateNote:           {"title", "noteDescription", "tags", "faceKinds", "faces"},
 	ActionWriteNote:            {"dir", "noteId", "title", "noteDescription", "tags", "faceKinds", "faces", "expectedVersion"},
-	ActionPatchFace:            {"dir", "faceId", "oldString", "newString", "replaceAll", "expectedVersion"},
-	ActionSaveFaceOrder:        {"dir", "faceOrder", "expectedVersion"},
-	ActionSaveFaceSettings:     {"dir", "faceId", "settings", "expectedVersion"},
-	ActionDeleteFace:           {"dir", "faceId", "mode"},
-	ActionPublishVersion:       {"dir", "commitName"},
-	ActionUpdateNoteMetadata:   {"dir", "title", "noteDescription", "tags", "expectedVersion"},
+	ActionPatchFace:            {"dir", "noteId", "faceId", "oldString", "newString", "replaceAll", "expectedVersion"},
+	ActionAppendNote:           {"dir", "noteId", "faceId", "content", "expectedVersion"},
+	ActionSaveFaceOrder:        {"dir", "noteId", "faceOrder", "expectedVersion"},
+	ActionSaveFaceSettings:     {"dir", "noteId", "faceId", "settings", "expectedVersion"},
+	ActionDeleteFace:           {"dir", "noteId", "faceId", "mode", "confirm"},
+	ActionPublishVersion:       {"dir", "noteId", "commitName"},
+	ActionUpdateNoteMetadata:   {"dir", "noteId", "title", "noteDescription", "tags", "expectedVersion"},
 	ActionUploadAssets:         {"files"},
 	ActionUpdateAssetMetadata:  {"assetId", "ext", "displayName", "remark", "tags"},
 	ActionCreateFavoriteFolder: {"title", "folderDescription", "folderId", "expectedVersion"},
@@ -84,6 +112,19 @@ var actionArgumentNames = map[string][]string{
 	ActionAddFavoriteItem:      {"folderId", "kind", "targetId", "expectedVersion"},
 	ActionRemoveFavoriteItem:   {"folderId", "kind", "targetId", "expectedVersion"},
 	ActionMoveFavoriteItem:     {"fromFolderId", "toFolderId", "kind", "targetId", "expectedVersion"},
+}
+
+// actionRequiredArguments 是无备选寻址方案的必填参数清单：分发前一次性点名全部缺失项，
+// 避免调用方逐个试错。dir / noteId 这类「二选一」寻址由各动作处理器自行校验。
+var actionRequiredArguments = map[string][]string{
+	ActionReadVersion:      {"versionId"},
+	ActionDiffVersions:     {"from", "to"},
+	ActionPatchFace:        {"faceId", "oldString"},
+	ActionAppendNote:       {"content"},
+	ActionSaveFaceOrder:    {"faceOrder"},
+	ActionSaveFaceSettings: {"faceId"},
+	ActionDeleteFace:       {"faceId"},
+	ActionPublishVersion:   {"commitName"},
 }
 
 // commonArgumentNames 是全部动作共用的参数名：含惯例「调用原因」description 与超时/输出预算。
@@ -130,6 +171,10 @@ func Execute(ctx context.Context, input ExecutionInput) ExecutionOutput {
 		return runListVersions(ctx, input)
 	case ActionReadVersion:
 		return runReadVersion(ctx, input)
+	case ActionListFaces:
+		return runListFaces(ctx, input)
+	case ActionDiffVersions:
+		return runDiffVersions(ctx, input)
 
 	// 写动作
 	case ActionListFaceKinds:
@@ -140,6 +185,8 @@ func Execute(ctx context.Context, input ExecutionInput) ExecutionOutput {
 		return runWriteNote(ctx, input)
 	case ActionPatchFace:
 		return runPatchFace(ctx, input)
+	case ActionAppendNote:
+		return runAppendNote(ctx, input)
 	case ActionSaveFaceOrder:
 		return runSaveFaceOrder(ctx, input)
 	case ActionSaveFaceSettings:
@@ -169,7 +216,8 @@ func Execute(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	}
 }
 
-// validateArguments 校验本次调用参数都在该动作允许的清单内；未知参数快速失败并逐个点名。
+// validateArguments 校验本次调用参数都在该动作允许的清单内，并一次性点名全部缺失必填项：
+// 未知参数与缺失参数都快速失败，杜绝「传了但没生效」与逐个试错。
 func validateArguments(input ExecutionInput, action string) error {
 	allowed := map[string]bool{}
 	for _, key := range commonArgumentNames {
@@ -188,7 +236,22 @@ func validateArguments(input ExecutionInput, action string) error {
 		sort.Strings(unknown)
 		return fmt.Errorf("unknown argument(s) for action %s: %s", action, strings.Join(unknown, ", "))
 	}
+	missing := make([]string, 0)
+	for _, key := range actionRequiredArguments[action] {
+		if value, ok := argumentValue(input, key); !ok || isBlankArgument(value) {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing required argument(s) for action %s: %s", action, strings.Join(missing, ", "))
+	}
 	return nil
+}
+
+// isBlankArgument 判断参数是否为「空值」：空串与纯空白都视为未提供，其余类型（含 false / 0）视为已提供。
+func isBlankArgument(value any) bool {
+	text, ok := value.(string)
+	return ok && strings.TrimSpace(text) == ""
 }
 
 // session 是一次动作执行的公共装配：解析后的仓库条目、对外客户端、输出上限与动作名。

@@ -32,6 +32,268 @@ func noteSavePayload(noteID string, dir string, version float64) map[string]any 
 	}
 }
 
+// 反馈 #1：list_faces 纯只读，只调用 loadManifest。
+func TestExecuteListFacesIsReadOnly(t *testing.T) {
+	payload := noteSavePayload("note-1", "Notes/2026-09/note-1", 1700)
+	payload["manifest"].(map[string]any)["faces"].(map[string]any)["html"] = map[string]any{
+		"id": "html", "kind": "html", "title": "网页", "file": "html-view.html",
+		"settings": map[string]any{"displayMode": "natural"},
+	}
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.loadManifest": {payload["manifest"], payload["manifest"], payload["manifest"]},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{"action": "list_faces", "dir": "Notes/2026-09/note-1"}))
+	requireSuccess(t, result)
+	if !strings.Contains(result.Content, "faceId=text") || !strings.Contains(result.Content, "设置：displayMode=natural") {
+		t.Fatalf("content = %q", result.Content)
+	}
+	calls := f.callList()
+	if len(calls) != 1 || calls[0].Method != "hypercortex.notes.loadManifest" {
+		t.Fatalf("list_faces must only read the manifest: %#v", calls)
+	}
+	if result.Metadata["count"] != 2 {
+		t.Fatalf("metadata = %#v", result.Metadata)
+	}
+
+	filtered := execute(t, f.input(map[string]any{"action": "list_faces", "dir": "Notes/2026-09/note-1", "faceId": "html"}))
+	requireSuccess(t, filtered)
+	if filtered.Metadata["count"] != 1 {
+		t.Fatalf("filtered metadata = %#v", filtered.Metadata)
+	}
+
+	missing := execute(t, f.input(map[string]any{"action": "list_faces", "dir": "Notes/2026-09/note-1", "faceId": "ghost"}))
+	requireFailure(t, missing, "笔记面不存在")
+	if missing.Metadata["code"] != codeFaceNotFound {
+		t.Fatalf("metadata = %#v", missing.Metadata)
+	}
+}
+
+// 反馈 #7：permanent 删除必须 confirm=true，且失败时不发 RPC；成功后报告剩余面数。
+func TestExecuteDeleteFacePermanentRequiresConfirm(t *testing.T) {
+	payload := noteSavePayload("note-1", "d", 2200)
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.deleteFace": {payload},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	unconfirmed := execute(t, f.input(map[string]any{"action": "delete_face", "dir": "d", "faceId": "text", "mode": "permanent"}))
+	requireFailure(t, unconfirmed, "永久删除不可恢复")
+	if unconfirmed.Metadata["code"] != codeConfirmationRequired {
+		t.Fatalf("metadata = %#v", unconfirmed.Metadata)
+	}
+	if calls := f.callList(); len(calls) != 0 {
+		t.Fatalf("confirmation must fail before RPC: %#v", calls)
+	}
+
+	confirmed := execute(t, f.input(map[string]any{"action": "delete_face", "dir": "d", "faceId": "text", "mode": "permanent", "confirm": true}))
+	requireSuccess(t, confirmed)
+	if confirmed.Metadata["remainingFaces"] != 1 {
+		t.Fatalf("metadata = %#v", confirmed.Metadata)
+	}
+	if !strings.Contains(confirmed.Content, "恢复") || !strings.Contains(confirmed.Content, "version list") {
+		t.Fatalf("content must carry rescue hints: %q", confirmed.Content)
+	}
+}
+
+// 反馈 #5：publish 幂等去重按成功返回。
+func TestExecutePublishVersionSkipsUpToDate(t *testing.T) {
+	for _, code := range []string{"", "ALREADY_UP_TO_DATE"} {
+		f := newFixture(t, nil)
+		f.setRepos(twoReposJSON(f.server.URL))
+		f.mu.Lock()
+		f.failures["hypercortex.notes.versions.publish"] = "当前内容与最新发布版本一致，无需重复发布"
+		f.failureCodes["hypercortex.notes.versions.publish"] = code
+		f.mu.Unlock()
+
+		result := execute(t, f.input(map[string]any{"action": "publish_version", "dir": "d", "commitName": "初稿"}))
+		requireSuccess(t, result)
+		if result.Metadata["skipped"] != true || result.Metadata["code"] != "ALREADY_UP_TO_DATE" {
+			t.Fatalf("code=%q metadata = %#v", code, result.Metadata)
+		}
+	}
+}
+
+// 反馈 #20：create_note 带 faces 时一步写入。
+func TestExecuteCreateNoteWithFacesWritesContent(t *testing.T) {
+	created := noteSavePayload("note-1", "Notes/2026-09/note-1", 1700)
+	written := noteSavePayload("note-1", "Notes/2026-09/note-1", 1800)
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.create":    {created},
+		"hypercortex.notes.saveFaces": {written},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action": "create_note",
+		"title":  "新笔记",
+		"faces": []any{
+			map[string]any{"faceId": "text", "kind": "markdown", "content": "正文"},
+		},
+	}))
+	requireSuccess(t, result)
+	calls := f.callList()
+	if len(calls) != 2 || calls[0].Method != "hypercortex.notes.create" || calls[1].Method != "hypercortex.notes.saveFaces" {
+		t.Fatalf("calls = %#v", calls)
+	}
+	writeInput := calls[1].Params["input"].(map[string]any)
+	if writeInput["id"] != "note-1" || writeInput["packageDir"] != "Notes/2026-09/note-1" {
+		t.Fatalf("write input = %#v", writeInput)
+	}
+	if result.Metadata["facesWritten"] != 1 || result.Metadata["version"] != int64(1800) {
+		t.Fatalf("metadata = %#v", result.Metadata)
+	}
+}
+
+// 反馈 #20：append_note 读旧内容 → 补换行 → 写回，并支持 expectedVersion。
+func TestExecuteAppendNoteConcatenatesContent(t *testing.T) {
+	manifest := noteSavePayload("note-1", "d", 1700)["manifest"]
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.loadManifest": {manifest},
+		"hypercortex.notes.loadFace":     {map[string]any{"id": "text", "noteId": "note-1", "face": map[string]any{"id": "text", "kind": "markdown", "title": "文本"}, "content": "旧一\n旧二", "exists": true}},
+		"hypercortex.notes.saveFaces":    {noteSavePayload("note-1", "d", 1800)},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{
+		"action":          "append_note",
+		"dir":             "d",
+		"content":         "新行",
+		"expectedVersion": float64(1700),
+	}))
+	requireSuccess(t, result)
+	params := f.callList()[2].Params
+	face := params["input"].(map[string]any)["faces"].([]any)[0].(map[string]any)
+	if face["content"] != "旧一\n旧二\n新行" {
+		t.Fatalf("content = %#v", face["content"])
+	}
+	if params["expectedVersion"] != float64(1700) {
+		t.Fatalf("expectedVersion = %#v", params["expectedVersion"])
+	}
+	if result.Metadata["appendedLines"] != 1 || result.Metadata["totalLines"] != 3 {
+		t.Fatalf("metadata = %#v", result.Metadata)
+	}
+}
+
+// 反馈 #35：write_note 省略 title / noteId 时沿用清单原值。
+func TestExecuteWriteNoteFallsBackToExistingFields(t *testing.T) {
+	manifest := noteSavePayload("note-1", "Notes/2026-09/note-1", 1700)["manifest"]
+	manifest.(map[string]any)["title"] = "原标题"
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.tryReadManifest": {manifest},
+		"hypercortex.notes.saveFaces":       {noteSavePayload("note-1", "Notes/2026-09/note-1", 1800)},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{"action": "write_note", "dir": "Notes/2026-09/note-1"}))
+	requireSuccess(t, result)
+	noteInput := f.callList()[1].Params["input"].(map[string]any)
+	if noteInput["title"] != "原标题" || noteInput["id"] != "note-1" {
+		t.Fatalf("note input = %#v", noteInput)
+	}
+	if result.Metadata["titleChanged"] != false {
+		t.Fatalf("metadata = %#v", result.Metadata)
+	}
+}
+
+// 反馈 #23：显式 expectedVersion 非正整数直接失败，且不发任何 RPC。
+func TestExecuteExpectedVersionMustBePositive(t *testing.T) {
+	f := newFixture(t, nil)
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	cases := []map[string]any{
+		{"action": "write_note", "dir": "d", "expectedVersion": 0},
+		{"action": "patch_face", "dir": "d", "faceId": "text", "oldString": "a", "newString": "b", "expectedVersion": -1},
+		{"action": "save_face_order", "dir": "d", "faceOrder": []any{"text"}, "expectedVersion": 0},
+		{"action": "save_face_settings", "dir": "d", "faceId": "text", "settings": map[string]any{}, "expectedVersion": 0},
+		{"action": "update_note_metadata", "dir": "d", "title": "t", "expectedVersion": -3},
+		{"action": "append_note", "dir": "d", "content": "x", "expectedVersion": 0},
+	}
+	for _, arguments := range cases {
+		result := execute(t, f.input(arguments))
+		requireFailure(t, result, "expectedVersion")
+		if result.Metadata["code"] != codeInvalidArgument {
+			t.Fatalf("action=%v metadata = %#v", arguments["action"], result.Metadata)
+		}
+	}
+	if calls := f.callList(); len(calls) != 0 {
+		t.Fatalf("validation must fail before RPC: %#v", calls)
+	}
+}
+
+// 反馈 #33：search_notes 显式 limit <= 0 / offset < 0 直接失败，metadata 回显分页参数。
+func TestExecuteSearchNotesValidatesAndEchoesPaging(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.search.query": {map[string]any{"total": 0, "items": []any{}}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	for _, arguments := range []map[string]any{
+		{"action": "search_notes", "limit": 0},
+		{"action": "search_notes", "limit": -1},
+		{"action": "search_notes", "offset": -1},
+	} {
+		result := execute(t, f.input(arguments))
+		requireFailure(t, result, "INVALID_ARGUMENT")
+	}
+	if calls := f.callList(); len(calls) != 0 {
+		t.Fatalf("validation must fail before RPC: %#v", calls)
+	}
+
+	result := execute(t, f.input(map[string]any{"action": "search_notes", "limit": 5, "offset": 0}))
+	requireSuccess(t, result)
+	if result.Metadata["limit"] != 5 || result.Metadata["offset"] != 0 {
+		t.Fatalf("metadata = %#v", result.Metadata)
+	}
+}
+
+// 反馈 #5：version diff 输出逐面差异与增删行数摘要。
+func TestExecuteDiffVersionsReportsChanges(t *testing.T) {
+	manifest := map[string]any{
+		"schemaVersion": 2, "id": "note-1", "title": "标题", "faceOrder": []any{"text"},
+		"faces": map[string]any{"text": map[string]any{"id": "text", "kind": "markdown", "title": "文本", "file": "text.md"}},
+	}
+	from := map[string]any{
+		"versionId": "v1", "noteId": "note-1", "packageDir": "d", "createdAtMs": 1000, "manifest": manifest,
+		"faces": map[string]any{"text": map[string]any{"manifest": map[string]any{"id": "text", "kind": "markdown", "title": "文本"}, "content": "甲\n乙"}},
+	}
+	to := map[string]any{
+		"versionId": "v2", "noteId": "note-1", "packageDir": "d", "createdAtMs": 2000, "manifest": manifest,
+		"faces": map[string]any{"text": map[string]any{"manifest": map[string]any{"id": "text", "kind": "markdown", "title": "文本"}, "content": "甲\n丙"}},
+	}
+	f := newFixture(t, map[string][]any{
+		"hypercortex.notes.loadManifest":  {manifest},
+		"hypercortex.notes.versions.load": {from, to},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	result := execute(t, f.input(map[string]any{"action": "diff_versions", "dir": "d", "from": "v1", "to": "v2"}))
+	requireSuccess(t, result)
+	if !strings.Contains(result.Content, "-乙") || !strings.Contains(result.Content, "+丙") {
+		t.Fatalf("content = %q", result.Content)
+	}
+	if result.Metadata["addedLines"] != 1 || result.Metadata["removedLines"] != 1 || result.Metadata["changedFaceCount"] != 1 {
+		t.Fatalf("metadata = %#v", result.Metadata)
+	}
+}
+
+// 反馈 #25 / #33：runner 的动作元数据导出。
+func TestActionRequiredArgumentsAreDeclared(t *testing.T) {
+	for action := range actionRequiredArguments {
+		if _, ok := actionArgumentNames[action]; !ok {
+			t.Fatalf("required arguments declared for unknown action %q", action)
+		}
+	}
+	f := newFixture(t, nil)
+	f.setRepos(twoReposJSON(f.server.URL))
+	result := execute(t, f.input(map[string]any{"action": "diff_versions", "dir": "d"}))
+	requireFailure(t, result, "missing required argument(s)")
+	if !strings.Contains(result.Content, "from") || !strings.Contains(result.Content, "to") {
+		t.Fatalf("all missing arguments must be named: %q", result.Content)
+	}
+}
+
 func TestExecuteListFaceKindsRendersKinds(t *testing.T) {
 	f := newFixture(t, map[string][]any{
 		"hypercortex.notes.listFacePlugins": {[]any{
@@ -682,7 +944,44 @@ func TestExecuteSurfacesBackendErrors(t *testing.T) {
 
 func TestAllActionsCountMatchesMergedReaderAndWriter(t *testing.T) {
 	actions := AllActions()
-	if len(actions) != 26 {
-		t.Fatalf("expected 26 merged actions (10 read + 16 write), got %d: %v", len(actions), actions)
+	if len(actions) != 29 {
+		t.Fatalf("expected 29 merged actions (12 read + 17 write), got %d: %v", len(actions), actions)
+	}
+	for _, action := range []string{ActionListFaces, ActionDiffVersions, ActionAppendNote} {
+		found := false
+		for _, candidate := range actions {
+			if candidate == action {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("AllActions() missing %q: %v", action, actions)
+		}
+	}
+}
+
+func TestActionParamNamesExposesDeclaredArguments(t *testing.T) {
+	names, ok := ActionParamNames("APPEND_NOTE")
+	if !ok {
+		t.Fatal("append_note must be a known action")
+	}
+	joined := strings.Join(names, ",")
+	for _, want := range []string{"dir", "noteId", "faceId", "content", "expectedVersion"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("append_note params %v missing %q", names, want)
+		}
+	}
+	// 返回副本，调用方修改不得污染注册表。
+	names[0] = "mutated"
+	again, _ := ActionParamNames("append_note")
+	if again[0] == "mutated" {
+		t.Fatal("ActionParamNames must return a copy")
+	}
+	if _, ok := ActionParamNames("bogus_action"); ok {
+		t.Fatal("unknown action must report false")
+	}
+	if names, ok := ActionParamNames("list_favorites"); !ok || len(names) != 0 {
+		t.Fatalf("list_favorites params = %v, %v", names, ok)
 	}
 }
