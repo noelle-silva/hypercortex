@@ -245,8 +245,13 @@ func TestHelpRoutesToSubcommandHelp(t *testing.T) {
 		}
 	}
 
-	if _, stdout, _ := runCLI([]string{"help", "note", "read"}, ""); !strings.Contains(stdout, "hyp note -") {
-		t.Fatalf("help note read should render note help: %q", stdout)
+	_, routedHelp, _ := runCLI([]string{"help", "note", "read"}, "")
+	_, directHelp, _ := runCLI([]string{"note", "read", "--help"}, "")
+	if routedHelp != directHelp {
+		t.Fatalf("help note read should equal note read --help:\n%s\n---\n%s", routedHelp, directHelp)
+	}
+	if !strings.Contains(routedHelp, "hyp note") {
+		t.Fatalf("help note read should render note help: %q", routedHelp)
 	}
 	_, actionHelp, _ := runCLI([]string{"help", "exec", "read_note"}, "")
 	for _, fragment := range []string{"hyp exec read_note", "专属参数", "JSON 调用示例", "dir"} {
