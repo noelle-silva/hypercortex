@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	hypcli "hyp-cli"
 	"hyp-cli/internal/hypcore"
 )
 
@@ -117,14 +118,15 @@ func setupPortableData(t *testing.T, endpoint string) string {
 }
 
 func TestCLIVersionAndHelp(t *testing.T) {
+	wantVer := hypcli.Version()
 	for _, args := range [][]string{{"--version"}, {"-v"}, {"version"}} {
 		code, stdout, stderr := runCLI(args, "")
-		if code != 0 || stderr != "" || !strings.Contains(stdout, "hyp 0.1.0") {
+		if code != 0 || stderr != "" || !strings.Contains(stdout, "hyp "+wantVer) {
 			t.Fatalf("args=%v => code=%d stdout=%q stderr=%q", args, code, stdout, stderr)
 		}
 	}
 	code, stdout, _ := runCLI([]string{"version", "--json"}, "")
-	if code != 0 || !strings.Contains(stdout, `"version": "0.1.0"`) {
+	if code != 0 || !strings.Contains(stdout, `"version": "`+wantVer+`"`) {
 		t.Fatalf("version --json => code=%d stdout=%q", code, stdout)
 	}
 	for _, topic := range []string{"config", "repo", "note", "face", "version", "asset", "fav", "trash", "exec"} {
@@ -521,7 +523,7 @@ func TestPortableExecutableNextToDataDir(t *testing.T) {
 	verCmd := exec.Command(binPath, "--version")
 	verCmd.Env = cleanEnv()
 	verOut, err := verCmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(verOut), "0.1.0") {
+	if err != nil || !strings.Contains(string(verOut), hypcli.Version()) {
 		t.Fatalf("--version failed: err=%v out=%q", err, string(verOut))
 	}
 
