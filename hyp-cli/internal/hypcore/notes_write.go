@@ -99,35 +99,49 @@ func runCreateNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	return s.succeed(ActionCreateNote, renderNoteWrite("新建笔记", result), facts, metadata)
 }
 
+// writeNoteNoChangeMessage 是空写入的统一规则文案：没有提交任何可变内容时直接拒绝，
+// 绝不发出无意义的写 RPC（否则 updatedAtMs 被无谓推进，破坏调用方的乐观锁）。
+const writeNoteNoChangeMessage = "未提交任何变更（title / noteDescription / tags / faces 至少提供一个）"
+
 // runWriteNote 整篇写入：一次写入提交的面内容与笔记元数据（未提交的面保持不变）。
 // dir / noteId 至少提供一个：只给 noteId 时经搜索索引精确解析目录；
 // title 可省略：省略时沿用笔记原标题，noteId 省略时沿用清单中的笔记 id。
 func runWriteNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
+	noteDescription, err := stringArg(input, "noteDescription", false)
+	if err != nil {
+		return failure("parse write_note request", err, ActionWriteNote, "", nil)
+	}
+	tags, err := stringListArg(input, "tags")
+	if err != nil {
+		return failure("parse write_note request", err, ActionWriteNote, "", nil)
+	}
+	faceKinds, err := stringListArg(input, "faceKinds")
+	if err != nil {
+		return failure("parse write_note request", err, ActionWriteNote, "", nil)
+	}
+	faces, err := noteFaceContentsArg(input)
+	if err != nil {
+		return failure("parse write_note request", err, ActionWriteNote, "", nil)
+	}
+	expectedVersion, err := expectedVersionArg(input)
+	if err != nil {
+		return failure("parse write_note request", err, ActionWriteNote, "", nil)
+	}
+	title, err := stringArg(input, "title", false)
+	if err != nil {
+		return failure("parse write_note request", err, ActionWriteNote, "", nil)
+	}
+	// 空写入守卫：纯参数校验，先于配置装载与任何 RPC 快速失败，
+	// 杜绝「什么都没改却推进版本」的乐观锁破坏。
+	if !writeNoteRequestsChanges(input, title, faceKinds, faces) {
+		repoID, _ := stringArg(input, "repo", false)
+		return failure("write note", coded(codeInvalidArgument, writeNoteNoChangeMessage), ActionWriteNote, repoID, nil)
+	}
 	s, err := openSession(input, ActionWriteNote)
 	if err != nil {
 		return failure("open hyp session", err, ActionWriteNote, "", nil)
 	}
 	dir, err := s.resolveNoteDir(ctx, input)
-	if err != nil {
-		return s.fail("parse write_note request", err, nil)
-	}
-	noteDescription, err := stringArg(input, "noteDescription", false)
-	if err != nil {
-		return s.fail("parse write_note request", err, nil)
-	}
-	tags, err := stringListArg(input, "tags")
-	if err != nil {
-		return s.fail("parse write_note request", err, nil)
-	}
-	faceKinds, err := stringListArg(input, "faceKinds")
-	if err != nil {
-		return s.fail("parse write_note request", err, nil)
-	}
-	faces, err := noteFaceContentsArg(input)
-	if err != nil {
-		return s.fail("parse write_note request", err, nil)
-	}
-	expectedVersion, err := expectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse write_note request", err, nil)
 	}
@@ -151,10 +165,6 @@ func runWriteNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	}
 	if existing.ID != "" && existing.ID != noteID {
 		return s.fail("write note", fmt.Errorf("笔记目录归属不匹配：%s 属于笔记 %s，提交的 noteId 是 %s", dir, existing.ID, noteID), map[string]any{"dir": dir, "noteId": noteID})
-	}
-	title, err := stringArg(input, "title", false)
-	if err != nil {
-		return s.fail("parse write_note request", err, nil)
 	}
 	titleChanged := false
 	if title == "" {
@@ -208,6 +218,21 @@ func runWriteNote(ctx context.Context, input ExecutionInput) ExecutionOutput {
 		"titleChanged": titleChanged,
 	}
 	return s.succeed(ActionWriteNote, renderNoteWrite("写入笔记", result)+renderTitleState(title, titleChanged), facts, metadata)
+}
+
+// writeNoteRequestsChanges 判断本次写入是否真的提交了可变内容：
+// 标题（非空）或显式提交的简介 / 标签（含空值清空语义）或面类型 / 面正文至少一项。
+// 全部缺省即空写入，必须拒绝——它只会无谓推进 updatedAtMs，破坏调用方的乐观锁。
+func writeNoteRequestsChanges(input ExecutionInput, title string, faceKinds []string, faces []map[string]any) bool {
+	if strings.TrimSpace(title) != "" || len(faceKinds) > 0 || len(faces) > 0 {
+		return true
+	}
+	for _, key := range []string{"noteDescription", "tags"} {
+		if _, ok := argumentValue(input, key); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // runPatchFace 精确改字：在某个面里替换一段文本，可选替换全部匹配。

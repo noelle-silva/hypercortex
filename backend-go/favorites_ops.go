@@ -18,6 +18,8 @@ import (
 //
 // 收藏条目的目标标识在此统一归一：附件允许用裸 hash 提交，唯一命中附件池时补全扩展名，
 // 条目身份（kind + targetId）始终与附件索引键一致，放入、移出、挪夹、布局共用同一套解析。
+// 放入 / 移出 / 挪夹的响应统一回传 resolvedTargetId（归一后的规范标识），
+// 调用方据此展示「实际入库的标识」，避免裸 hash 与完整编号在界面与存储之间漂移。
 
 // favoriteRefIdentity 是收藏条目的稳定身份：类型 + 目标标识。
 // 语义入口以身份定位条目，与条目标识解耦，界面侧生成的条目标识不参与后端寻址。
@@ -342,7 +344,7 @@ func (svc *service) addFavoriteItem(scope string, folderID string, kind string, 
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"version": version, "refId": ref.ID, "folderId": folder.ID}, nil
+	return map[string]any{"version": version, "refId": ref.ID, "folderId": folder.ID, "resolvedTargetId": target}, nil
 }
 
 // removeFavoriteItem 移出：把条目从收藏夹中移除（只摘引用，不动被收藏的对象本身）。
@@ -385,7 +387,7 @@ func (svc *service) removeFavoriteItem(scope string, folderID string, kind strin
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"version": version, "folderId": folder.ID}, nil
+	return map[string]any{"version": version, "folderId": folder.ID, "resolvedTargetId": target}, nil
 }
 
 // moveFavoriteItem 挪夹：把条目从一个收藏夹移到另一个收藏夹。
@@ -443,7 +445,7 @@ func (svc *service) moveFavoriteItem(scope string, fromFolderID string, toFolder
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"version": version, "refId": ref.ID, "fromFolderId": from.ID, "toFolderId": to.ID}, nil
+	return map[string]any{"version": version, "refId": ref.ID, "fromFolderId": from.ID, "toFolderId": to.ID, "resolvedTargetId": target}, nil
 }
 
 // reorderFavoriteItems 排序：按身份清单重排收藏夹内条目。

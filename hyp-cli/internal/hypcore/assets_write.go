@@ -53,16 +53,21 @@ func runUploadAssets(ctx context.Context, input ExecutionInput) ExecutionOutput 
 	}
 	items := uploadAssetItems(resources)
 	assetIDs := make([]string, 0, len(items))
+	reusedCount := 0
 	for _, item := range items {
 		if id, _ := item["assetId"].(string); id != "" {
 			assetIDs = append(assetIDs, id)
 		}
+		if reused, _ := item["reused"].(bool); reused {
+			reusedCount++
+		}
 	}
-	facts := []resultFact{intFact("count", len(resources))}
+	facts := []resultFact{intFact("count", len(resources)), intFact("reusedCount", reusedCount)}
 	metadata := map[string]any{
-		"count": len(resources),
-		"items": items,
-		"data":  map[string]any{"items": items, "total": len(items)},
+		"count":       len(resources),
+		"reusedCount": reusedCount,
+		"items":       items,
+		"data":        map[string]any{"items": items, "total": len(items), "reusedCount": reusedCount},
 	}
 	if len(assetIDs) > 0 {
 		metadata["assetIds"] = assetIDs
@@ -79,7 +84,8 @@ func isMissingSourceError(err error) bool {
 	return strings.Contains(err.Error(), "源文件不存在")
 }
 
-// uploadAssetItems 把上传结果整理为结构化条目：assetId 为可直接复用的完整带扩展名编号。
+// uploadAssetItems 把上传结果整理为结构化条目：assetId 为可直接复用的完整带扩展名编号；
+// reused 标记该附件是否命中内容去重（复用仓库中已有的附件档案）。
 func uploadAssetItems(resources []resourceRef) []map[string]any {
 	items := make([]map[string]any, 0, len(resources))
 	for _, resource := range resources {
@@ -91,6 +97,7 @@ func uploadAssetItems(resources []resourceRef) []map[string]any {
 			"kind":       resource.Kind,
 			"mime":       resource.Mime,
 			"marker":     resource.Marker,
+			"reused":     resource.Reused,
 		})
 	}
 	return items
@@ -408,6 +415,9 @@ func renderUploadAssets(resources []resourceRef) string {
 		}
 		if resource.Marker != "" {
 			fmt.Fprintf(&builder, "   引用标记：%s\n", resource.Marker)
+		}
+		if resource.Reused {
+			builder.WriteString("   （内容已存在，复用已有附件）\n")
 		}
 		builder.WriteString("\n")
 	}

@@ -825,6 +825,49 @@ func TestNoteWriteExplicitTitleReportsChange(t *testing.T) {
 	}
 }
 
+// 空写入守卫：什么都没提交的 note write 直接 exit 2 + INVALID_ARGUMENT，
+// 不发出任何写 RPC，绝不无谓推进 updatedAtMs。
+func TestNoteWriteRejectsEmptyNoOp(t *testing.T) {
+	m := newMockServer(t, nil)
+	dataDir := setupPortableData(t, m.srv.URL)
+	base := []string{"--data-dir", dataDir, "-r", "notes"}
+
+	code, out, errOut := runCLI(append(base, "note", "write", "--note-id", "n1"), "")
+	if code != ExitUsage {
+		t.Fatalf("empty note write => code=%d out=%q err=%q", code, out, errOut)
+	}
+	for _, fragment := range []string{"code=INVALID_ARGUMENT", "未提交任何变更（title / noteDescription / tags / faces 至少提供一个）"} {
+		if !strings.Contains(errOut, fragment) {
+			t.Fatalf("stderr %q missing %q", errOut, fragment)
+		}
+	}
+	m.mu.Lock()
+	calls := len(m.calls)
+	m.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("empty write must not reach backend, calls=%d", calls)
+	}
+
+	// --json 模式同样以 INVALID_ARGUMENT 失败并携带错误码。
+	code, stdout, _ := runCLI(append(base, "--json", "note", "write", "--dir", "Notes/2026-12/n1"), "")
+	if code != ExitUsage {
+		t.Fatalf("empty note write --json => code=%d stdout=%q", code, stdout)
+	}
+	if data := jsonDataField(t, stdout); data != nil {
+		t.Fatalf("failed empty write must not carry data: %#v", data)
+	}
+	parsed := jsonOutput(t, stdout)
+	if parsed.Metadata["code"] != hypcore.CodeInvalidArgument {
+		t.Fatalf("metadata = %#v", parsed.Metadata)
+	}
+	m.mu.Lock()
+	calls = len(m.calls)
+	m.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("empty write must not reach backend, calls=%d", calls)
+	}
+}
+
 // 反馈 #34 / #4：--title-file / --commit-name-file。
 func TestTitleFileAndCommitNameFile(t *testing.T) {
 	dir := t.TempDir()

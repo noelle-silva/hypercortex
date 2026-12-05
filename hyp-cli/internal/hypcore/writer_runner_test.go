@@ -186,7 +186,11 @@ func TestExecuteWriteNoteFallsBackToExistingFields(t *testing.T) {
 	})
 	f.setRepos(twoReposJSON(f.server.URL))
 
-	result := execute(t, f.input(map[string]any{"action": "write_note", "dir": "Notes/2026-09/note-1"}))
+	result := execute(t, f.input(map[string]any{
+		"action": "write_note",
+		"dir":    "Notes/2026-09/note-1",
+		"faces":  []any{map[string]any{"kind": "markdown", "content": "正文"}},
+	}))
 	requireSuccess(t, result)
 	noteInput := f.callList()[1].Params["input"].(map[string]any)
 	if noteInput["title"] != "原标题" || noteInput["id"] != "note-1" {
@@ -194,6 +198,110 @@ func TestExecuteWriteNoteFallsBackToExistingFields(t *testing.T) {
 	}
 	if result.Metadata["titleChanged"] != false {
 		t.Fatalf("metadata = %#v", result.Metadata)
+	}
+}
+
+// 空写入守卫：什么都没提交的 write_note 在本地快速失败（INVALID_ARGUMENT），
+// 一个 RPC 都不发——绝不无谓推进 updatedAtMs 破坏调用方的乐观锁。
+func TestExecuteWriteNoteRejectsEmptyNoOp(t *testing.T) {
+	f := newFixture(t, nil)
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	cases := []map[string]any{
+		{"action": "write_note", "dir": "Notes/2026-09/note-1"},
+		{"action": "write_note", "noteId": "note-1"},
+		{"action": "write_note", "dir": "Notes/2026-09/note-1", "expectedVersion": float64(1700)},
+		{"action": "write_note", "dir": "Notes/2026-09/note-1", "faceKinds": []any{}},
+	}
+	for _, arguments := range cases {
+		result := execute(t, f.input(arguments))
+		if result.Status != StatusFailed {
+			t.Fatalf("arguments=%#v status = %s", arguments, result.Status)
+		}
+		if result.Metadata["code"] != CodeInvalidArgument {
+			t.Fatalf("arguments=%#v metadata = %#v", arguments, result.Metadata)
+		}
+		if !strings.Contains(result.Content, "未提交任何变更（title / noteDescription / tags / faces 至少提供一个）") {
+			t.Fatalf("arguments=%#v content = %q", arguments, result.Content)
+		}
+	}
+	if calls := f.callList(); len(calls) != 0 {
+		t.Fatalf("empty write must fail before any RPC: %#v", calls)
+	}
+}
+
+// 合法的最小变更（只改一项）必须照常写入：空写入守卫不能误伤部分更新。
+func TestExecuteWriteNoteAllowsSingleFieldChanges(t *testing.T) {
+	cases := []struct {
+		name      string
+		arguments map[string]any
+		assert    func(t *testing.T, noteInput map[string]any)
+	}{
+		{
+			name:      "只改标题",
+			arguments: map[string]any{"title": "新标题"},
+			assert: func(t *testing.T, noteInput map[string]any) {
+				if noteInput["title"] != "新标题" {
+					t.Fatalf("title = %#v", noteInput["title"])
+				}
+			},
+		},
+		{
+			name:      "只改简介",
+			arguments: map[string]any{"noteDescription": "新简介"},
+			assert: func(t *testing.T, noteInput map[string]any) {
+				if noteInput["description"] != "新简介" {
+					t.Fatalf("description = %#v", noteInput["description"])
+				}
+			},
+		},
+		{
+			name:      "只改标签（清空）",
+			arguments: map[string]any{"tags": []any{}},
+			assert: func(t *testing.T, noteInput map[string]any) {
+				tags, hasTags := noteInput["tags"]
+				if !hasTags {
+					t.Fatalf("tags must be submitted: %#v", noteInput)
+				}
+				if list, ok := tags.([]any); !ok || len(list) != 0 {
+					t.Fatalf("tags = %#v", tags)
+				}
+			},
+		},
+		{
+			name: "只写正文",
+			arguments: map[string]any{"faces": []any{
+				map[string]any{"kind": "markdown", "content": "正文"},
+			}},
+			assert: func(t *testing.T, noteInput map[string]any) {
+				if faces, ok := noteInput["faces"].([]any); !ok || len(faces) != 1 {
+					t.Fatalf("faces = %#v", noteInput["faces"])
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := noteSavePayload("note-1", "Notes/2026-09/note-1", 1700)["manifest"].(map[string]any)
+			manifest["title"] = "原标题"
+			f := newFixture(t, map[string][]any{
+				"hypercortex.notes.tryReadManifest": {manifest},
+				"hypercortex.notes.saveFaces":       {noteSavePayload("note-1", "Notes/2026-09/note-1", 1800)},
+			})
+			f.setRepos(twoReposJSON(f.server.URL))
+
+			arguments := map[string]any{"action": "write_note", "dir": "Notes/2026-09/note-1"}
+			for key, value := range tc.arguments {
+				arguments[key] = value
+			}
+			result := execute(t, f.input(arguments))
+			requireSuccess(t, result)
+			calls := f.callList()
+			if len(calls) != 2 || calls[1].Method != "hypercortex.notes.saveFaces" {
+				t.Fatalf("calls = %#v", calls)
+			}
+			tc.assert(t, calls[1].Params["input"].(map[string]any))
+		})
 	}
 }
 
@@ -700,6 +808,56 @@ func TestExecuteUploadAssetsWaitsAndRendersMarkers(t *testing.T) {
 	}
 }
 
+// 上传结果的 reused 可观测性：首次上传 reused=false，重复内容 reused=true；
+// data.items / metadata.items 与 reusedCount 三处一致，人读正文追加复用说明。
+func TestExecuteUploadAssetsCarriesReusedFlag(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.assets.upload.sync": {
+			[]any{map[string]any{"assetId": "abc", "ext": "png", "kind": "image", "name": "图", "marker": "{{asset:abc.png}}", "reused": false}},
+			[]any{map[string]any{"assetId": "abc", "ext": "png", "kind": "image", "name": "图", "marker": "{{asset:abc.png}}", "reused": true}},
+		},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+	arguments := map[string]any{
+		"action": "upload_assets",
+		"files":  []any{map[string]any{"path": `C:\tmp\图.png`}},
+	}
+
+	first := execute(t, f.input(arguments))
+	requireSuccess(t, first)
+	for _, items := range []any{first.Metadata["items"], first.Metadata["data"].(map[string]any)["items"]} {
+		list, _ := items.([]map[string]any)
+		if len(list) != 1 || list[0]["reused"] != false {
+			t.Fatalf("first upload items = %#v", items)
+		}
+	}
+	for _, value := range []any{first.Metadata["reusedCount"], first.Metadata["data"].(map[string]any)["reusedCount"]} {
+		if value != 0 {
+			t.Fatalf("first upload reusedCount = %#v", value)
+		}
+	}
+
+	second := execute(t, f.input(arguments))
+	requireSuccess(t, second)
+	for _, items := range []any{second.Metadata["items"], second.Metadata["data"].(map[string]any)["items"]} {
+		list, _ := items.([]map[string]any)
+		if len(list) != 1 || list[0]["reused"] != true {
+			t.Fatalf("duplicate upload items = %#v", items)
+		}
+	}
+	for _, value := range []any{second.Metadata["reusedCount"], second.Metadata["data"].(map[string]any)["reusedCount"]} {
+		if value != 1 {
+			t.Fatalf("duplicate upload reusedCount = %#v", value)
+		}
+	}
+	if !strings.Contains(second.Content, "（内容已存在，复用已有附件）") {
+		t.Fatalf("duplicate upload content = %q", second.Content)
+	}
+	if strings.Contains(first.Content, "（内容已存在，复用已有附件）") {
+		t.Fatalf("first upload must not claim reuse: %q", first.Content)
+	}
+}
+
 func TestExecuteUploadAssetsRejectsMissingPath(t *testing.T) {
 	f := newFixture(t, nil)
 	f.setRepos(twoReposJSON(f.server.URL))
@@ -848,6 +1006,65 @@ func TestExecuteAddRemoveMoveFavoriteItem(t *testing.T) {
 	requireFailure(t, bad, "kind")
 }
 
+// 收藏写入的 resolvedTargetId 可观测性：附件裸 hash 提交时，
+// 后端返回的规范标识 <hash>.<ext> 同时出现在 facts（targetId）、metadata 与人读正文中。
+func TestExecuteFavoriteAssetWritesEchoResolvedTargetID(t *testing.T) {
+	f := newFixture(t, map[string][]any{
+		"hypercortex.favorites.addItem": {
+			map[string]any{"version": 3200, "refId": "ref_1", "folderId": "f_1", "resolvedTargetId": "abc123.png"},
+			map[string]any{"version": 3500, "refId": "ref_3", "folderId": "f_1"},
+		},
+		"hypercortex.favorites.removeItem": {map[string]any{"version": 3300, "folderId": "f_1", "resolvedTargetId": "abc123.png"}},
+		"hypercortex.favorites.moveItem":   {map[string]any{"version": 3400, "refId": "ref_2", "fromFolderId": "f_1", "toFolderId": "f_2", "resolvedTargetId": "abc123.png"}},
+	})
+	f.setRepos(twoReposJSON(f.server.URL))
+
+	cases := []struct {
+		name      string
+		arguments map[string]any
+	}{
+		{"add", map[string]any{"action": "add_favorite_item", "folderId": "f_1", "kind": "asset", "targetId": "abc123"}},
+		{"remove", map[string]any{"action": "remove_favorite_item", "folderId": "f_1", "kind": "asset", "targetId": "abc123"}},
+		{"move", map[string]any{"action": "move_favorite_item", "fromFolderId": "f_1", "toFolderId": "f_2", "kind": "asset", "targetId": "abc123"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := execute(t, f.input(tc.arguments))
+			requireSuccess(t, result)
+			metadata := result.Metadata
+			if metadata["resolvedTargetId"] != "abc123.png" {
+				t.Fatalf("metadata = %#v", metadata)
+			}
+			if metadata["targetId"] != "abc123.png" {
+				t.Fatalf("targetId must echo resolved id: %#v", metadata)
+			}
+			if !strings.Contains(result.Content, "条目：asset abc123.png") {
+				t.Fatalf("content = %q", result.Content)
+			}
+			if !strings.Contains(result.Content, "提交标识：abc123（已归一为 abc123.png，与入库身份一致）") {
+				t.Fatalf("content = %q", result.Content)
+			}
+			list := f.callList()
+			last := list[len(list)-1].Params
+			if last["targetId"] != "abc123" {
+				t.Fatalf("request must keep submitted bare hash: %#v", last)
+			}
+		})
+	}
+
+	// 非附件条目即使后端不返回 resolvedTargetId 也照常展示提交值（完全向后兼容）。
+	noteAdd := execute(t, f.input(map[string]any{
+		"action": "add_favorite_item", "folderId": "f_1", "kind": "note", "targetId": "note-1",
+	}))
+	requireSuccess(t, noteAdd)
+	if _, has := noteAdd.Metadata["resolvedTargetId"]; has {
+		t.Fatalf("note kind must not carry resolvedTargetId: %#v", noteAdd.Metadata)
+	}
+	if !strings.Contains(noteAdd.Content, "条目：note note-1") {
+		t.Fatalf("content = %q", noteAdd.Content)
+	}
+}
+
 func TestExecuteWriterRejectsUnknownArguments(t *testing.T) {
 	f := newFixture(t, nil)
 	f.setRepos(twoReposJSON(f.server.URL))
@@ -919,7 +1136,7 @@ func TestExecuteWriterFailureCarriesEnvelope(t *testing.T) {
 		"action": "write_note",
 		"dir":    "Notes/2026-09/note-1",
 		"noteId": "note-1",
-		"title":  "标题",
+		"faces":  []any{map[string]any{"kind": "markdown", "content": "正文"}},
 	}))
 
 	requireFailure(t, result, "版本不匹配")

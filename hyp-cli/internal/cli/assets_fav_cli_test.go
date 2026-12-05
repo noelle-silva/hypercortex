@@ -259,6 +259,55 @@ func TestAssetUploadEchoesFullAssetIDAndMetadata(t *testing.T) {
 	}
 }
 
+// TestAssetUploadReusedFlagObservability 验证上传去重的 reused 可观测性：
+// 首次上传 reused=false，重复内容上传 reused=true；items / data / metadata 三处一致，
+// 人读正文对复用条目追加说明。
+func TestAssetUploadReusedFlagObservability(t *testing.T) {
+	source := fakeAssetPath(t, "dup.png", "same-bytes")
+	first := []any{map[string]any{"assetId": "hash999", "ext": "png", "kind": "image", "name": "dup", "marker": "{{asset:hash999.png}}", "reused": false}}
+	duplicate := []any{map[string]any{"assetId": "hash999", "ext": "png", "kind": "image", "name": "dup", "marker": "{{asset:hash999.png}}", "reused": true}}
+	m := newMockServer(t, map[string][]any{
+		"hypercortex.assets.upload.sync": {first, duplicate, first, duplicate},
+	})
+	dataDir := setupPortableData(t, m.srv.URL)
+	base := func(args ...string) []string {
+		return append([]string{"--data-dir", dataDir, "-r", "notes"}, args...)
+	}
+
+	code, stdout, errOut := runCLI(base("--json", "asset", "upload", "--file", source), "")
+	if code != 0 {
+		t.Fatalf("first upload => code=%d err=%q", code, errOut)
+	}
+	data := jsonDataField(t, stdout)
+	if data["reusedCount"] != float64(0) {
+		t.Fatalf("first data = %#v", data)
+	}
+	item := data["items"].([]any)[0].(map[string]any)
+	if item["reused"] != false {
+		t.Fatalf("first item = %#v", item)
+	}
+
+	code, stdout, errOut = runCLI(base("--json", "asset", "upload", "--file", source), "")
+	if code != 0 {
+		t.Fatalf("duplicate upload => code=%d err=%q", code, errOut)
+	}
+	parsed := jsonOutput(t, stdout)
+	data = jsonDataField(t, stdout)
+	if data["reusedCount"] != float64(1) {
+		t.Fatalf("duplicate data = %#v", data)
+	}
+	item = data["items"].([]any)[0].(map[string]any)
+	if item["reused"] != true {
+		t.Fatalf("duplicate item = %#v", item)
+	}
+	if parsed.Metadata["reusedCount"] != float64(1) {
+		t.Fatalf("metadata = %#v", parsed.Metadata)
+	}
+	if !strings.Contains(parsed.Content, "（内容已存在，复用已有附件）") {
+		t.Fatalf("content = %q", parsed.Content)
+	}
+}
+
 // TestAssetUpdateMetaIsIncrementalPatch 覆盖反馈 #15：
 // 只传部分字段时先查询现有元数据、保留未传入字段；同时支持完整 / 裸编号寻址。
 func TestAssetUpdateMetaIsIncrementalPatch(t *testing.T) {
@@ -593,6 +642,77 @@ func TestFavoriteWritesLabelRefIDAsDisplayOnly(t *testing.T) {
 	}
 	if !strings.Contains(out, "收藏记录 id（refId，仅展示）：ref_2") {
 		t.Fatalf("content = %q", out)
+	}
+}
+
+// TestFavoriteAssetWritesEchoResolvedTargetID 验证附件裸 hash 的 fav add/remove/move：
+// 后端归一后的完整编号 <hash>.<ext> 同时出现在 --json 的 data/metadata.resolvedTargetId
+// 与人读正文中（「条目」行展示入库身份，原始提交值另行标注）。
+func TestFavoriteAssetWritesEchoResolvedTargetID(t *testing.T) {
+	resolved := "hashabc.png"
+	m := newMockServer(t, map[string][]any{
+		"hypercortex.favorites.addItem":    {map[string]any{"version": 3200, "folderId": "f1", "refId": "ref_1", "resolvedTargetId": resolved}},
+		"hypercortex.favorites.removeItem": {map[string]any{"version": 3300, "folderId": "f1", "resolvedTargetId": resolved}},
+		"hypercortex.favorites.moveItem":   {map[string]any{"version": 3400, "fromFolderId": "f1", "toFolderId": "f2", "refId": "ref_2", "resolvedTargetId": resolved}},
+	})
+	dataDir := setupPortableData(t, m.srv.URL)
+	base := func(args ...string) []string {
+		return append([]string{"--data-dir", dataDir, "-r", "notes"}, args...)
+	}
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"add", []string{"--json", "fav", "add", "--folder-id", "f1", "--kind", "asset", "--target-id", "hashabc"}},
+		{"remove", []string{"--json", "fav", "remove", "--folder-id", "f1", "--kind", "asset", "--target-id", "hashabc"}},
+		{"move", []string{"--json", "fav", "move", "--from-folder-id", "f1", "--to-folder-id", "f2", "--kind", "asset", "--target-id", "hashabc"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, errOut := runCLI(base(tc.args...), "")
+			if code != 0 {
+				t.Fatalf("code=%d err=%q", code, errOut)
+			}
+			parsed := jsonOutput(t, stdout)
+			data, _ := parsed.Data.(map[string]any)
+			if data["resolvedTargetId"] != resolved || data["targetId"] != resolved {
+				t.Fatalf("data = %#v", data)
+			}
+			if parsed.Metadata["resolvedTargetId"] != resolved {
+				t.Fatalf("metadata = %#v", parsed.Metadata)
+			}
+			for _, fragment := range []string{"条目：asset " + resolved, "提交标识：hashabc（已归一为 " + resolved + "，与入库身份一致）"} {
+				if !strings.Contains(parsed.Content, fragment) {
+					t.Fatalf("content %q missing %q", parsed.Content, fragment)
+				}
+			}
+			if m.lastCall().Params["targetId"] != "hashabc" {
+				t.Fatalf("request must keep submitted bare hash: %#v", m.lastCall().Params)
+			}
+		})
+	}
+}
+
+// TestExecuteFavNonAssetTargetIDUnchanged 验证非附件条目回落到提交值：
+// 旧后端不返回 resolvedTargetId 时，note / folder 条目的 targetId 行为完全不变。
+func TestExecuteFavNonAssetTargetIDUnchanged(t *testing.T) {
+	m := newMockServer(t, map[string][]any{
+		"hypercortex.favorites.addItem": {map[string]any{"version": 3200, "folderId": "f1", "refId": "ref_1"}},
+	})
+	dataDir := setupPortableData(t, m.srv.URL)
+
+	code, stdout, errOut := runCLI([]string{"--data-dir", dataDir, "-r", "notes", "--json", "fav", "add", "--folder-id", "f1", "--kind", "note", "--target-id", "note-1"}, "")
+	if code != 0 {
+		t.Fatalf("code=%d err=%q", code, errOut)
+	}
+	parsed := jsonOutput(t, stdout)
+	data, _ := parsed.Data.(map[string]any)
+	if data["targetId"] != "note-1" {
+		t.Fatalf("data = %#v", data)
+	}
+	if _, has := data["resolvedTargetId"]; has {
+		t.Fatalf("note kind must not carry resolvedTargetId: %#v", data)
 	}
 }
 
