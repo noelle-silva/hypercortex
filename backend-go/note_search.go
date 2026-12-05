@@ -220,6 +220,36 @@ func listSearchableFaceKinds() []noteSearchFaceKindInfo {
 	return out
 }
 
+// normalizeSearchFaceKinds 校验面类型筛选：每一项都必须是已注册的面类型，
+// 未知类型快速失败并列出当前可用的面类型，绝不静默回退为全量结果。
+// 返回校验集合与规范化后的有序去重清单（用于回填 appliedFaceKinds）。
+func normalizeSearchFaceKinds(faceKinds []string) (map[string]bool, []string, error) {
+	kindSet := map[string]bool{}
+	applied := []string{}
+	if len(faceKinds) == 0 {
+		return kindSet, applied, nil
+	}
+	registered := map[string]bool{}
+	available := []string{}
+	for _, adapter := range faceplugin.List() {
+		registered[adapter.Kind] = true
+		available = append(available, adapter.Kind)
+	}
+	for _, kind := range faceKinds {
+		kind = strings.TrimSpace(kind)
+		if kind == "" || kindSet[kind] {
+			continue
+		}
+		if !registered[kind] {
+			return nil, nil, coded(codeUnknownFaceKind, "未知的笔记面类型：%s（可用面类型：%s）", kind, strings.Join(available, "、"))
+		}
+		kindSet[kind] = true
+		applied = append(applied, kind)
+	}
+	sort.Strings(applied)
+	return kindSet, applied, nil
+}
+
 func stringSliceField(raw []byte, key string) []string {
 	payload := map[string]any{}
 	_ = json.Unmarshal(raw, &payload)
@@ -325,17 +355,10 @@ func (svc *service) queryNoteSearch(query noteSearchQuery) (noteSearchResult, er
 	if err != nil {
 		return result, err
 	}
-	kindSet := map[string]bool{}
-	appliedKinds := []string{}
-	for _, kind := range query.FaceKinds {
-		kind = strings.TrimSpace(kind)
-		if kind == "" || kindSet[kind] {
-			continue
-		}
-		kindSet[kind] = true
-		appliedKinds = append(appliedKinds, kind)
+	kindSet, appliedKinds, err := normalizeSearchFaceKinds(query.FaceKinds)
+	if err != nil {
+		return result, err
 	}
-	sort.Strings(appliedKinds)
 	result.AppliedFaceKinds = appliedKinds
 	// 收藏夹范围：非空时只在「该收藏夹（含嵌套子收藏夹）所含笔记」中搜索。
 	var folderNoteIDs map[string]bool

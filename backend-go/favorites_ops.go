@@ -11,10 +11,13 @@ import (
 )
 
 // 收藏夹语义写入口：建夹、改夹、放入、移出、挪夹、排序、布局、删除。
-// 每个入口都走同一条主路：读取当前文档 → 在内存中应用变更 → 经唯一写入点写回。
+// 每个入口都走同一条主路：读取当前文档 → 校验期望版本 → 在内存中应用变更 → 经唯一写入点写回。
 // 调用者（界面与外部访问）只表达意图，不需要了解整份文档的结构。
 // 后端在同一把串行锁（service.mu）下读改写，不同来源的并发写天然不互相覆盖；
-// 收藏夹不引入版本保险丝。
+// 调用方显式提供 expectedVersion 时按文档 updatedAtMs 做防覆盖校验，不提供则不启用保险丝。
+//
+// 收藏条目的目标标识在此统一归一：附件允许用裸 hash 提交，唯一命中附件池时补全扩展名，
+// 条目身份（kind + targetId）始终与附件索引键一致，放入、移出、挪夹、布局共用同一套解析。
 
 // favoriteRefIdentity 是收藏条目的稳定身份：类型 + 目标标识。
 // 语义入口以身份定位条目，与条目标识解耦，界面侧生成的条目标识不参与后端寻址。
@@ -158,7 +161,22 @@ func validateFavoriteFolderRef(doc favoritesDoc, sourceFolderID string, targetFo
 	return nil
 }
 
+// canonicalFavoriteTarget 归一收藏条目的目标标识：
+// 附件允许以裸 hash 提交，附件池中唯一命中时补全为规范索引键；其余类型原样返回。
+// 附件不存在或裸 hash 对应多个扩展名时快速失败，绝不静默接受无法定位的目标。
+func (svc *service) canonicalFavoriteTarget(scope string, kind string, targetID string) (string, error) {
+	target := strings.TrimSpace(targetID)
+	if target == "" {
+		return "", errors.New("收藏目标标识不能为空")
+	}
+	if kind != "asset" {
+		return target, nil
+	}
+	return svc.resolveAssetReference(scope, target)
+}
+
 // validateFavoriteTarget 校验收藏目标真实存在；收藏夹类型额外做环校验。
+// 附件目标已在 canonicalFavoriteTarget 中归一为规范索引键，这里按索引键确认档案存在。
 func (svc *service) validateFavoriteTarget(scope string, doc favoritesDoc, sourceFolderID string, kind string, targetID string) error {
 	switch kind {
 	case "note":
@@ -170,12 +188,10 @@ func (svc *service) validateFavoriteTarget(scope string, doc favoritesDoc, sourc
 			return coded(codeNoteNotFound, "笔记不存在：%s", targetID)
 		}
 	case "asset":
-		idx, err := svc.ensureAssetIndex(scope)
-		if err != nil {
-			return err
-		}
-		if _, ok := idx.Assets[targetID]; !ok {
-			return fmt.Errorf("附件不存在：%s", targetID)
+		// resolveAssetPath 同时覆盖索引与磁盘兜底：索引暂未收录但文件已在附件池时同样视为存在。
+		assetID, ext := parseAssetFileName(targetID)
+		if _, err := svc.resolveAssetPath(scope, assetID, ext); err != nil {
+			return coded(codeAssetNotFound, "附件不存在：%s", targetID)
 		}
 	case "folder":
 		if _, err := favoriteFolderOrFail(doc, targetID); err != nil {
@@ -186,6 +202,11 @@ func (svc *service) validateFavoriteTarget(scope string, doc favoritesDoc, sourc
 		}
 	}
 	return nil
+}
+
+// guardFavoriteVersion 是收藏夹写入的统一版本保险丝：显式提供期望版本时必须与文档版本一致。
+func guardFavoriteVersion(doc favoritesDoc, expectedVersion *float64) error {
+	return checkVersionConflict("收藏夹", expectedVersion, doc.UpdatedAtMs)
 }
 
 // normalizeFavoriteItemKind 归一收藏条目类型；未知类型快速失败。
@@ -199,7 +220,8 @@ func normalizeFavoriteItemKind(kind string) (string, error) {
 
 // createFavoriteFolder 建夹：在指定收藏夹下新建一个子收藏夹并建立引用。
 // 可选标识：界面侧生成标识时原样采用（保证界面内存态与磁盘态标识一致）；缺省由后端生成。
-func (svc *service) createFavoriteFolder(scope string, parentID string, title string, description string, ids ...string) (any, error) {
+// expectedVersion 为收藏夹文档的防覆盖保险丝，语义见 checkVersionConflict。
+func (svc *service) createFavoriteFolder(scope string, parentID string, title string, description string, folderIDInput string, expectedVersion *float64) (any, error) {
 	name := strings.TrimSpace(title)
 	if name == "" {
 		return nil, errors.New("收藏夹标题不能为空")
@@ -208,15 +230,15 @@ func (svc *service) createFavoriteFolder(scope string, parentID string, title st
 	if err != nil {
 		return nil, err
 	}
+	if err := guardFavoriteVersion(doc, expectedVersion); err != nil {
+		return nil, err
+	}
 	parent, err := favoriteFolderOrFail(doc, parentID)
 	if err != nil {
 		return nil, err
 	}
 	now := nowMs()
-	folderID := ""
-	if len(ids) > 0 {
-		folderID = strings.TrimSpace(ids[0])
-	}
+	folderID := strings.TrimSpace(folderIDInput)
 	if folderID == "" {
 		folderID = newFavoriteFolderID()
 	}
@@ -236,9 +258,12 @@ func (svc *service) createFavoriteFolder(scope string, parentID string, title st
 }
 
 // updateFavoriteFolder 改夹：增量更新收藏夹的标题与说明（缺失字段沿用旧值）。
-func (svc *service) updateFavoriteFolder(scope string, folderID string, raw json.RawMessage) (any, error) {
+func (svc *service) updateFavoriteFolder(scope string, folderID string, raw json.RawMessage, expectedVersion *float64) (any, error) {
 	doc, err := svc.loadFavoritesForWrite(scope)
 	if err != nil {
+		return nil, err
+	}
+	if err := guardFavoriteVersion(doc, expectedVersion); err != nil {
 		return nil, err
 	}
 	folder, err := favoriteFolderOrFail(doc, folderID)
@@ -285,9 +310,12 @@ func (svc *service) updateFavoriteFolder(scope string, folderID string, raw json
 }
 
 // addFavoriteItem 放入：把笔记、附件或子收藏夹收进指定收藏夹。
-func (svc *service) addFavoriteItem(scope string, folderID string, kind string, targetID string) (any, error) {
+func (svc *service) addFavoriteItem(scope string, folderID string, kind string, targetID string, expectedVersion *float64) (any, error) {
 	doc, err := svc.loadFavoritesForWrite(scope)
 	if err != nil {
+		return nil, err
+	}
+	if err := guardFavoriteVersion(doc, expectedVersion); err != nil {
 		return nil, err
 	}
 	folder, err := favoriteFolderOrFail(doc, folderID)
@@ -298,9 +326,9 @@ func (svc *service) addFavoriteItem(scope string, folderID string, kind string, 
 	if err != nil {
 		return nil, err
 	}
-	target := strings.TrimSpace(targetID)
-	if target == "" {
-		return nil, errors.New("收藏目标标识不能为空")
+	target, err := svc.canonicalFavoriteTarget(scope, itemKind, targetID)
+	if err != nil {
+		return nil, err
 	}
 	if favoriteFolderHasRef(doc, folder.ID, itemKind, target) {
 		return nil, coded(codeDuplicateFavorite, "收藏夹中已存在该条目：%s %s", itemKind, target)
@@ -317,9 +345,12 @@ func (svc *service) addFavoriteItem(scope string, folderID string, kind string, 
 }
 
 // removeFavoriteItem 移出：把条目从收藏夹中移除（只摘引用，不动被收藏的对象本身）。
-func (svc *service) removeFavoriteItem(scope string, folderID string, kind string, targetID string) (any, error) {
+func (svc *service) removeFavoriteItem(scope string, folderID string, kind string, targetID string, expectedVersion *float64) (any, error) {
 	doc, err := svc.loadFavoritesForWrite(scope)
 	if err != nil {
+		return nil, err
+	}
+	if err := guardFavoriteVersion(doc, expectedVersion); err != nil {
 		return nil, err
 	}
 	folder, err := favoriteFolderOrFail(doc, folderID)
@@ -330,9 +361,9 @@ func (svc *service) removeFavoriteItem(scope string, folderID string, kind strin
 	if err != nil {
 		return nil, err
 	}
-	target := strings.TrimSpace(targetID)
-	if target == "" {
-		return nil, errors.New("收藏目标标识不能为空")
+	target, err := svc.canonicalFavoriteTarget(scope, itemKind, targetID)
+	if err != nil {
+		return nil, err
 	}
 	refs := doc.RefsByFolderID[folder.ID]
 	next := make([]favoriteItemRef, 0, len(refs))
@@ -357,9 +388,12 @@ func (svc *service) removeFavoriteItem(scope string, folderID string, kind strin
 }
 
 // moveFavoriteItem 挪夹：把条目从一个收藏夹移到另一个收藏夹。
-func (svc *service) moveFavoriteItem(scope string, fromFolderID string, toFolderID string, kind string, targetID string) (any, error) {
+func (svc *service) moveFavoriteItem(scope string, fromFolderID string, toFolderID string, kind string, targetID string, expectedVersion *float64) (any, error) {
 	doc, err := svc.loadFavoritesForWrite(scope)
 	if err != nil {
+		return nil, err
+	}
+	if err := guardFavoriteVersion(doc, expectedVersion); err != nil {
 		return nil, err
 	}
 	from, err := favoriteFolderOrFail(doc, fromFolderID)
@@ -377,9 +411,9 @@ func (svc *service) moveFavoriteItem(scope string, fromFolderID string, toFolder
 	if err != nil {
 		return nil, err
 	}
-	target := strings.TrimSpace(targetID)
-	if target == "" {
-		return nil, errors.New("收藏目标标识不能为空")
+	target, err := svc.canonicalFavoriteTarget(scope, itemKind, targetID)
+	if err != nil {
+		return nil, err
 	}
 	refs := doc.RefsByFolderID[from.ID]
 	next := make([]favoriteItemRef, 0, len(refs))
@@ -413,9 +447,12 @@ func (svc *service) moveFavoriteItem(scope string, fromFolderID string, toFolder
 
 // reorderFavoriteItems 排序：按身份清单重排收藏夹内条目。
 // 清单中未出现的条目（如外部并发新增）保留在末尾，原相对顺序不变，不因本操作丢失。
-func (svc *service) reorderFavoriteItems(scope string, folderID string, ordered []favoriteRefIdentity) (any, error) {
+func (svc *service) reorderFavoriteItems(scope string, folderID string, ordered []favoriteRefIdentity, expectedVersion *float64) (any, error) {
 	doc, err := svc.loadFavoritesForWrite(scope)
 	if err != nil {
+		return nil, err
+	}
+	if err := guardFavoriteVersion(doc, expectedVersion); err != nil {
 		return nil, err
 	}
 	folder, err := favoriteFolderOrFail(doc, folderID)
@@ -474,9 +511,12 @@ func favoriteRefsSameOrder(a []favoriteItemRef, b []favoriteItemRef) bool {
 }
 
 // updateFavoriteItemLayout 布局：按身份定位条目并更新其栅格摆放。
-func (svc *service) updateFavoriteItemLayout(scope string, folderID string, kind string, targetID string, layout favoriteGridLayout) (any, error) {
+func (svc *service) updateFavoriteItemLayout(scope string, folderID string, kind string, targetID string, layout favoriteGridLayout, expectedVersion *float64) (any, error) {
 	doc, err := svc.loadFavoritesForWrite(scope)
 	if err != nil {
+		return nil, err
+	}
+	if err := guardFavoriteVersion(doc, expectedVersion); err != nil {
 		return nil, err
 	}
 	folder, err := favoriteFolderOrFail(doc, folderID)
@@ -487,9 +527,9 @@ func (svc *service) updateFavoriteItemLayout(scope string, folderID string, kind
 	if err != nil {
 		return nil, err
 	}
-	target := strings.TrimSpace(targetID)
-	if target == "" {
-		return nil, errors.New("收藏目标标识不能为空")
+	target, err := svc.canonicalFavoriteTarget(scope, itemKind, targetID)
+	if err != nil {
+		return nil, err
 	}
 	refs := doc.RefsByFolderID[folder.ID]
 	for i := range refs {
@@ -514,9 +554,12 @@ func (svc *service) updateFavoriteItemLayout(scope string, folderID string, kind
 
 // deleteFavoriteFolder 删除收藏夹本体：移除收藏夹与其页面条目清单。
 // 别处指向它的引用不在本操作范围内（由调用方按「删除引用与本体」语义单独移出）。
-func (svc *service) deleteFavoriteFolder(scope string, folderID string) (any, error) {
+func (svc *service) deleteFavoriteFolder(scope string, folderID string, expectedVersion *float64) (any, error) {
 	doc, err := svc.loadFavoritesForWrite(scope)
 	if err != nil {
+		return nil, err
+	}
+	if err := guardFavoriteVersion(doc, expectedVersion); err != nil {
 		return nil, err
 	}
 	folder, err := favoriteFolderOrFail(doc, folderID)

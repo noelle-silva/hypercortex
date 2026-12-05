@@ -22,20 +22,25 @@ type assetUploadFileInput struct {
 }
 
 type preparedAssetUploadFile struct {
-	tempPath    string
-	targetPath  string
-	relPath     string
-	fileIndex   int
-	fileName    string
-	assetID     string
-	mimeType    string
-	ext         string
-	kind        string
+	tempPath   string
+	targetPath string
+	relPath    string
+	fileIndex  int
+	fileName   string
+	assetID    string
+	mimeType   string
+	ext        string
+	kind       string
+	// displayName 是本次上传对应的展示名：显式提交时即提交值，缺省为源文件名回落值。
 	displayName string
-	sourceName  string
-	size        int64
-	modifiedMs  float64
-	existed     bool
+	// explicitDisplayName 标记 displayName 是否来自调用方的显式提交：
+	// 内容去重命中已有附件时，显式提交的展示名必须生效（它是本次上传的明确意图）；
+	// 未显式提交时沿用已有展示名，绝不把回落值当成用户命名覆盖既有展示名。
+	explicitDisplayName bool
+	sourceName          string
+	size                int64
+	modifiedMs          float64
+	existed             bool
 }
 
 type committedAssetUploadFile struct {
@@ -221,6 +226,13 @@ func (svc *service) runAssetUploadPipeline(scope string, inputs []assetUploadFil
 		}
 
 		previous := idx.Assets[item.fileName]
+		// 展示名语义：调用方显式提交的展示名是本次上传的明确意图，必须生效；
+		// 未显式提交时沿用已有展示名（新建档案则采用来源文件名回落值），
+		// 绝不用回落值悄悄覆盖用户此前设置的展示名。
+		displayName := firstNonEmpty(previous.DisplayName, item.displayName)
+		if item.explicitDisplayName {
+			displayName = item.displayName
+		}
 		idx.Assets[item.fileName] = newAssetMetadata(assetIndexEntry{
 			AssetID:      item.assetID,
 			Ext:          item.ext,
@@ -233,11 +245,12 @@ func (svc *service) runAssetUploadPipeline(scope string, inputs []assetUploadFil
 			UpdatedAtMs:  commitMs,
 			ModifiedMs:   item.modifiedMs,
 			SourceName:   firstNonEmpty(previous.SourceName, item.sourceName),
-			DisplayName:  firstNonEmpty(previous.DisplayName, item.displayName),
+			DisplayName:  displayName,
 			Remark:       previous.Remark,
 			Tags:         previous.Tags,
 		})
-		ref := resourceRef{AssetID: item.assetID, Mime: item.mimeType, Ext: item.ext, Kind: item.kind, Name: item.displayName, Marker: assetMarker(item.assetID, item.ext, item.kind)}
+		// 引用名与索引中的展示名保持一致：调用方据它判断「这次上传叫什么名字」。
+		ref := resourceRef{AssetID: item.assetID, Mime: item.mimeType, Ext: item.ext, Kind: item.kind, Name: displayName, Marker: assetMarker(item.assetID, item.ext, item.kind)}
 		out = append(out, ref)
 		committedFiles = append(committedFiles, committedAssetUploadFile{fileIndex: item.fileIndex, resource: ref})
 	}
@@ -290,7 +303,7 @@ func (svc *service) prepareAssetUploadFile(scope string, stagingDir string, inpu
 	if sourceName == "" {
 		sourceName = filepath.Base(sourcePath)
 	}
-	return svc.prepareAssetUploadStoredFile(scope, stagingDir, source, ext, mimeType, kind, assetUploadDisplayName(input.DisplayName, sourcePath), sourceName, float64(info.ModTime().UnixMilli()), task, fileIndex)
+	return svc.prepareAssetUploadStoredFile(scope, stagingDir, source, ext, mimeType, kind, assetUploadDisplayName(input.DisplayName, sourcePath), strings.TrimSpace(input.DisplayName) != "", sourceName, float64(info.ModTime().UnixMilli()), task, fileIndex)
 }
 
 func (svc *service) shouldCleanupAssetUploadSource(scope string, stagingDir string, input assetUploadFileInput, sourcePath string) bool {
@@ -310,7 +323,7 @@ func cleanupAssetUploadSource(path string) {
 	}
 }
 
-func (svc *service) prepareAssetUploadStoredFile(scope string, stagingDir string, source io.Reader, ext string, mimeType string, kind string, displayName string, sourceName string, modifiedMs float64, task *assetUploadTask, fileIndex int) (preparedAssetUploadFile, error) {
+func (svc *service) prepareAssetUploadStoredFile(scope string, stagingDir string, source io.Reader, ext string, mimeType string, kind string, displayName string, explicitDisplayName bool, sourceName string, modifiedMs float64, task *assetUploadTask, fileIndex int) (preparedAssetUploadFile, error) {
 	if task != nil {
 		if err := task.startFile(fileIndex); err != nil {
 			return preparedAssetUploadFile{}, err
@@ -355,20 +368,21 @@ func (svc *service) prepareAssetUploadStoredFile(scope string, stagingDir string
 	}
 
 	return preparedAssetUploadFile{
-		tempPath:    tempPath,
-		targetPath:  targetPath,
-		relPath:     relPath,
-		fileIndex:   fileIndex,
-		fileName:    fileName,
-		assetID:     assetID,
-		mimeType:    mimeType,
-		ext:         ext,
-		kind:        kind,
-		displayName: displayName,
-		sourceName:  sourceName,
-		size:        size,
-		modifiedMs:  modifiedMs,
-		existed:     existed,
+		tempPath:            tempPath,
+		targetPath:          targetPath,
+		relPath:             relPath,
+		fileIndex:           fileIndex,
+		fileName:            fileName,
+		assetID:             assetID,
+		mimeType:            mimeType,
+		ext:                 ext,
+		kind:                kind,
+		displayName:         displayName,
+		explicitDisplayName: explicitDisplayName,
+		sourceName:          sourceName,
+		size:                size,
+		modifiedMs:          modifiedMs,
+		existed:             existed,
 	}, nil
 }
 

@@ -153,6 +153,42 @@ func TestSearchQueryFaceKindFilter(t *testing.T) {
 	}
 }
 
+// 非法面类型筛选快速失败：绝不静默返回全量结果，错误码可机器区分并列出可用面类型。
+func TestSearchQueryRejectsUnknownFaceKinds(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	scope := testRepoID(t, svc)
+	idx := noteSearchIndex{Version: noteSearchIndexVersion, Notes: map[string]noteSearchEntry{
+		"kind-filter-note": {Title: "目标", Faces: []noteSearchFaceEntry{{FaceID: "text", Kind: "markdown", Title: "文本", Text: "目标"}}},
+	}}
+	if err := svc.saveNoteSearchIndex(scope, idx); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := svc.queryNoteSearch(noteSearchQuery{Scope: scope, Query: "目标", FaceKinds: []string{"notakind"}})
+	if err == nil {
+		t.Fatalf("unknown faceKinds must be rejected, got result %#v", res)
+	}
+	if code := errorCodeOf(err); code != codeUnknownFaceKind {
+		t.Fatalf("code = %q, want %q (err: %v)", code, codeUnknownFaceKind, err)
+	}
+	for _, fragment := range []string{"notakind", "html", "markdown"} {
+		if !strings.Contains(err.Error(), fragment) {
+			t.Fatalf("error missing %q: %v", fragment, err)
+		}
+	}
+	// 合法面类型正常生效，并回填 appliedFaceKinds。
+	ok, err := svc.queryNoteSearch(noteSearchQuery{Scope: scope, Query: "目标", FaceKinds: []string{"markdown"}})
+	if err != nil {
+		t.Fatalf("valid faceKinds failed: %v", err)
+	}
+	if len(ok.Items) != 1 || !reflect.DeepEqual(ok.AppliedFaceKinds, []string{"markdown"}) {
+		t.Fatalf("valid filter result = %#v, applied = %#v", ok.Items, ok.AppliedFaceKinds)
+	}
+}
+
 func TestSearchKindsListsOnlySearchableFaces(t *testing.T) {
 	kinds := listSearchableFaceKinds()
 	want := []noteSearchFaceKindInfo{{Kind: "markdown", Label: "文本"}, {Kind: "mindmap", Label: "思维导图"}}

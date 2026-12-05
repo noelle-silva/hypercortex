@@ -20,7 +20,7 @@ func createVersionedTestNote(t *testing.T, svc *service) string {
 			{"faceId": "text", "kind": "markdown", "content": "# Alpha\n\nfirst body"},
 		},
 	}
-	result, err := svc.saveNoteFaces(testRepoID(t, svc), mustJSONRaw(t, input), 0)
+	result, err := svc.saveNoteFaces(testRepoID(t, svc), mustJSONRaw(t, input), nil)
 	if err != nil {
 		t.Fatalf("save note failed: %v", err)
 	}
@@ -41,6 +41,8 @@ func TestNoteVersionPublishListLoadAndRejectDuplicate(t *testing.T) {
 	}
 	if _, err := svc.publishNoteVersion(testRepoID(t, svc), packageDir, "Duplicate release"); err == nil || !strings.Contains(err.Error(), "无需重复发布") {
 		t.Fatalf("expected duplicate publish rejection, got %v", err)
+	} else if code := errorCodeOf(err); code != codeAlreadyUpToDate {
+		t.Fatalf("duplicate publish code = %q, want %q", code, codeAlreadyUpToDate)
 	}
 
 	versions, err := svc.listNoteVersions(testRepoID(t, svc), packageDir)
@@ -89,7 +91,7 @@ func TestRestoreNoteVersionReplacesCurrentContentAndRefs(t *testing.T) {
 			{"faceId": "text", "kind": "markdown", "content": "# Beta\n\n[[note_id=missing-target]]\nchanged body"},
 		},
 	}
-	if _, err := svc.saveNoteFaces(testRepoID(t, svc), mustJSONRaw(t, update), 0); err != nil {
+	if _, err := svc.saveNoteFaces(testRepoID(t, svc), mustJSONRaw(t, update), nil); err != nil {
 		t.Fatalf("update note failed: %v", err)
 	}
 

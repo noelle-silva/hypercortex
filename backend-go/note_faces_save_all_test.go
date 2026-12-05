@@ -32,7 +32,7 @@ func TestSaveNoteFacesSavesAllFaceContentsInOneCall(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "old text"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("create note failed: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestSaveNoteFacesSavesAllFaceContentsInOneCall(t *testing.T) {
 			{"faceId": "text", "kind": "markdown", "content": "new text [[note_id=other-note]]"},
 			{"faceId": "html", "kind": "html", "content": "<div>new html</div>"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save all faces failed: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestSaveNoteFacesKeepsUnsubmittedFaces(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "html", "kind": "html", "content": "<div>keep</div>"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save html face failed: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestSaveNoteFacesKeepsUnsubmittedFaces(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "only text"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save all faces failed: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestSaveNoteFacesCreatesNoteWithAllFaces(t *testing.T) {
 			{"faceId": "text", "kind": "markdown", "content": "draft text"},
 			{"faceId": "html", "kind": "html", "content": "<div>draft html</div>"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save all faces failed: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestSaveNoteFacesRejectsUnknownFaceKindWithoutSideEffects(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "weird", "kind": "weird", "content": "x"},
 		},
-	}), 0)
+	}), nil)
 	if err == nil {
 		t.Fatal("expected error for unknown face kind")
 	}
@@ -235,7 +235,8 @@ func TestSaveNoteFacesRejectsUnknownFaceKindWithoutSideEffects(t *testing.T) {
 	mustNotExist(t, filepath.Join(testRepoRoot(t, svc), filepath.FromSlash(desiredDir)))
 }
 
-// Q35：笔记级面顺序保存后参与优先级解析；非法与重复项被剔除，未列出的面补齐不丢失。
+// Q35：笔记级面顺序保存后参与优先级解析；重复项去重，未列出的面补齐不丢失；
+// 未知面标识直接拒绝并列出当前已有面，绝不静默丢弃后把顺序重置为默认。
 func TestSaveNoteFaceOrderNormalizesAndKeepsAllFaces(t *testing.T) {
 	svc := newTestService(t)
 	if err := svc.ensureRoots(); err != nil {
@@ -248,13 +249,22 @@ func TestSaveNoteFaceOrderNormalizesAndKeepsAllFaces(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": ""},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("create note failed: %v", err)
 	}
 	packageDir := created.(map[string]any)["meta"].(noteMeta).Dir
 
-	saved, err := svc.saveNoteFaceOrder(testRepoID(t, svc), packageDir, []string{"html", "text", "html", "ghost"}, 0)
+	// 未知面标识：快速失败并列出未知 id 与当前已有面 id。
+	_, err = svc.saveNoteFaceOrder(testRepoID(t, svc), packageDir, []string{"html", "text", "ghost"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "ghost") || !strings.Contains(err.Error(), "html") || !strings.Contains(err.Error(), "text") {
+		t.Fatalf("unknown face order err = %v", err)
+	}
+	if code := errorCodeOf(err); code != codeFaceNotFound {
+		t.Fatalf("unknown face order code = %q, want %q", code, codeFaceNotFound)
+	}
+
+	saved, err := svc.saveNoteFaceOrder(testRepoID(t, svc), packageDir, []string{"html", "text", "html"}, nil)
 	if err != nil {
 		t.Fatalf("save face order failed: %v", err)
 	}
@@ -268,7 +278,7 @@ func TestSaveNoteFaceOrderNormalizesAndKeepsAllFaces(t *testing.T) {
 	}
 
 	// 未列出的面自动补齐，不因排序丢失。
-	again, err := svc.saveNoteFaceOrder(testRepoID(t, svc), packageDir, []string{"html"}, 0)
+	again, err := svc.saveNoteFaceOrder(testRepoID(t, svc), packageDir, []string{"html"}, nil)
 	if err != nil {
 		t.Fatalf("save partial order failed: %v", err)
 	}
@@ -299,7 +309,7 @@ func TestSaveNoteFacesExpectedVersionGuard(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "原始正文"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("create note failed: %v", err)
 	}
@@ -318,7 +328,7 @@ func TestSaveNoteFacesExpectedVersionGuard(t *testing.T) {
 	}
 
 	// 期望版本不一致：拒绝写入，内容与版本保持不变，错误回报当前版本。
-	_, err = svc.saveNoteFaces(scope, mustJSONRaw(t, saveInput()), version+1000)
+	_, err = svc.saveNoteFaces(scope, mustJSONRaw(t, saveInput()), versionPtr(version+1000))
 	if err == nil {
 		t.Fatal("mismatching expectedVersion must be rejected")
 	}
@@ -334,7 +344,7 @@ func TestSaveNoteFacesExpectedVersionGuard(t *testing.T) {
 	}
 
 	// 期望版本一致：写入成功，结果携带写入后的新版本。
-	result, err := svc.saveNoteFaces(scope, mustJSONRaw(t, saveInput()), version)
+	result, err := svc.saveNoteFaces(scope, mustJSONRaw(t, saveInput()), versionPtr(version))
 	if err != nil {
 		t.Fatalf("matching expectedVersion must be accepted: %v", err)
 	}
@@ -358,7 +368,7 @@ func TestSaveNoteFacesExpectedVersionGuard(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "第二次正文"},
 		},
-	}), nextVersion); err != nil {
+	}), versionPtr(nextVersion)); err != nil {
 		t.Fatalf("closed-loop save with returned version failed: %v", err)
 	}
 
@@ -370,7 +380,7 @@ func TestSaveNoteFacesExpectedVersionGuard(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "x"},
 		},
-	}), version); err == nil {
+	}), versionPtr(version)); err == nil {
 		t.Fatal("expectedVersion for a missing note must be rejected")
 	}
 }
@@ -388,7 +398,7 @@ func TestSaveFacesDispatchHonorsExpectedVersion(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "RPC 原始正文"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("create note failed: %v", err)
 	}

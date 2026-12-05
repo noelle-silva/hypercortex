@@ -237,21 +237,53 @@ func (svc *service) dispatch(method string, params json.RawMessage) (any, error)
 	case "hypercortex.favorites.ensure":
 		return svc.ensureFavorites(requireScope(params))
 	case "hypercortex.favorites.createFolder":
-		return svc.createFavoriteFolder(requireScope(params), stringField(params, "parentId"), stringField(params, "title"), stringField(params, "description"), optionalStringField(params, "id"))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.createFavoriteFolder(requireScope(params), stringField(params, "parentId"), stringField(params, "title"), stringField(params, "description"), optionalStringField(params, "id"), expectedVersion)
 	case "hypercortex.favorites.updateFolder":
-		return svc.updateFavoriteFolder(requireScope(params), stringField(params, "folderId"), rawField(params, "patch"))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.updateFavoriteFolder(requireScope(params), stringField(params, "folderId"), rawField(params, "patch"), expectedVersion)
 	case "hypercortex.favorites.addItem":
-		return svc.addFavoriteItem(requireScope(params), stringField(params, "folderId"), stringField(params, "kind"), stringField(params, "targetId"))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.addFavoriteItem(requireScope(params), stringField(params, "folderId"), stringField(params, "kind"), stringField(params, "targetId"), expectedVersion)
 	case "hypercortex.favorites.removeItem":
-		return svc.removeFavoriteItem(requireScope(params), stringField(params, "folderId"), stringField(params, "kind"), stringField(params, "targetId"))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.removeFavoriteItem(requireScope(params), stringField(params, "folderId"), stringField(params, "kind"), stringField(params, "targetId"), expectedVersion)
 	case "hypercortex.favorites.moveItem":
-		return svc.moveFavoriteItem(requireScope(params), stringField(params, "fromFolderId"), stringField(params, "toFolderId"), stringField(params, "kind"), stringField(params, "targetId"))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.moveFavoriteItem(requireScope(params), stringField(params, "fromFolderId"), stringField(params, "toFolderId"), stringField(params, "kind"), stringField(params, "targetId"), expectedVersion)
 	case "hypercortex.favorites.reorderItems":
-		return svc.reorderFavoriteItems(requireScope(params), stringField(params, "folderId"), favoriteRefIdentitiesField(params, "orderedRefs"))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.reorderFavoriteItems(requireScope(params), stringField(params, "folderId"), favoriteRefIdentitiesField(params, "orderedRefs"), expectedVersion)
 	case "hypercortex.favorites.updateItemLayout":
-		return svc.updateFavoriteItemLayout(requireScope(params), stringField(params, "folderId"), stringField(params, "kind"), stringField(params, "targetId"), normalizeFavoriteLayout(rawField(params, "layout")))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.updateFavoriteItemLayout(requireScope(params), stringField(params, "folderId"), stringField(params, "kind"), stringField(params, "targetId"), normalizeFavoriteLayout(rawField(params, "layout")), expectedVersion)
 	case "hypercortex.favorites.deleteFolder":
-		return svc.deleteFavoriteFolder(requireScope(params), stringField(params, "folderId"))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.deleteFavoriteFolder(requireScope(params), stringField(params, "folderId"), expectedVersion)
 
 	case "hypercortex.repos.list":
 		return svc.listRepos()
@@ -298,10 +330,22 @@ func (svc *service) dispatch(method string, params json.RawMessage) (any, error)
 	case "hypercortex.notes.loadFace":
 		return svc.loadNoteFace(requireScope(params), stringField(params, "packageDir"), stringField(params, "faceId"))
 	case "hypercortex.notes.saveFaces":
-		return svc.saveNoteFaces(requireScope(params), rawField(params, "input"), numberField(params, "expectedVersion"))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.saveNoteFaces(requireScope(params), rawField(params, "input"), expectedVersion)
 	case "hypercortex.notes.updateMetadata":
-		return svc.updateNoteMetadata(requireScope(params), stringField(params, "packageDir"), rawField(params, "metadata"), numberField(params, "expectedVersion"))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.updateNoteMetadata(requireScope(params), stringField(params, "packageDir"), rawField(params, "metadata"), expectedVersion)
 	case "hypercortex.notes.patchFace":
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
 		return svc.patchNoteFace(
 			requireScope(params),
 			stringField(params, "packageDir"),
@@ -309,14 +353,22 @@ func (svc *service) dispatch(method string, params json.RawMessage) (any, error)
 			rawStringField(params, "oldString"),
 			rawStringField(params, "newString"),
 			boolField(params, "replaceAll"),
-			numberField(params, "expectedVersion"),
+			expectedVersion,
 		)
 	case "hypercortex.notes.saveFaceOrder":
-		return svc.saveNoteFaceOrder(requireScope(params), stringField(params, "packageDir"), stringSliceField(params, "faceOrder"), numberField(params, "expectedVersion"))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.saveNoteFaceOrder(requireScope(params), stringField(params, "packageDir"), stringSliceField(params, "faceOrder"), expectedVersion)
 	case "hypercortex.notes.deleteFace":
 		return svc.deleteNoteFace(requireScope(params), stringField(params, "packageDir"), stringField(params, "faceId"), optionalStringField(params, "mode"))
 	case "hypercortex.notes.saveFaceSettings":
-		return svc.saveNoteFaceSettings(requireScope(params), stringField(params, "packageDir"), stringField(params, "faceId"), rawField(params, "settings"), numberField(params, "expectedVersion"))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.saveNoteFaceSettings(requireScope(params), stringField(params, "packageDir"), stringField(params, "faceId"), rawField(params, "settings"), expectedVersion)
 	case "hypercortex.notes.versions.publish":
 		return svc.publishNoteVersion(requireScope(params), stringField(params, "packageDir"), stringField(params, "commitName"))
 	case "hypercortex.notes.versions.list":
@@ -327,7 +379,11 @@ func (svc *service) dispatch(method string, params json.RawMessage) (any, error)
 		return svc.restoreNoteVersion(requireScope(params), stringField(params, "packageDir"), stringField(params, "versionId"))
 
 	case "hypercortex.icons.updateNote":
-		return svc.updateNoteIcon(requireScope(params), params, numberField(params, "expectedVersion"))
+		expectedVersion, err := optionalVersionField(params, "expectedVersion")
+		if err != nil {
+			return nil, err
+		}
+		return svc.updateNoteIcon(requireScope(params), params, expectedVersion)
 	case "hypercortex.icons.updateFolder":
 		return svc.updateFolderIcon(requireScope(params), params)
 	case "hypercortex.icons.updateAsset":

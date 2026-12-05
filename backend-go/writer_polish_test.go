@@ -53,7 +53,7 @@ func TestSaveNoteFacesRejectsUnknownFaceKind(t *testing.T) {
 		"id":        "reject-unknown-kind-2",
 		"title":     "未知面类型保存",
 		"faceKinds": []string{"markdown"},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestSaveNoteFacesRejectsUnknownFaceKind(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "changed"},
 		},
-	}), 0)
+	}), nil)
 	if err == nil || !strings.Contains(err.Error(), "未知笔记面类型") {
 		t.Fatalf("expected unknown face kind rejection, got %v", err)
 	}
@@ -116,7 +116,7 @@ func TestFavoriteIDsFollowFrontendFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := testRepoID(t, svc)
-	created, err := svc.createFavoriteFolder(scope, "", "格式夹", "")
+	created, err := svc.createFavoriteFolder(scope, "", "格式夹", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestFavoriteIDsFollowFrontendFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteID := added.(map[string]any)["meta"].(noteMeta).ID
-	refResult, err := svc.addFavoriteItem(scope, "root", "note", noteID)
+	refResult, err := svc.addFavoriteItem(scope, "root", "note", noteID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

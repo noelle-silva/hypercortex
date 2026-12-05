@@ -192,6 +192,77 @@ func (svc *service) listAssetsPage(scope string, limit int, offset int) ([]asset
 	return out, total, nil
 }
 
+// resolveAssetReference 把调用方提交的附件引用归一为附件索引键（<hash>.<ext>）。
+// 已带扩展名时原样返回（存在性由后续读取/校验负责）；裸 hash 时在附件池中查找唯一命中项，
+// 唯一命中自动补全扩展名；找不到或同 hash 对应多个扩展名时快速失败并带 ASSET_NOT_FOUND，
+// 绝不把无法定位的引用当作有效目标静默接受。
+func (svc *service) resolveAssetReference(scope string, reference string) (string, error) {
+	ref := strings.TrimSpace(reference)
+	if ref == "" {
+		return "", coded(codeAssetNotFound, "附件不存在：附件标识为空")
+	}
+	if strings.Contains(ref, ".") {
+		return ref, nil
+	}
+	idx, err := svc.ensureAssetIndex(scope)
+	if err != nil {
+		return "", err
+	}
+	exts := []string{}
+	for _, entry := range idx.Assets {
+		if strings.TrimSpace(entry.AssetID) != ref || strings.TrimSpace(entry.Ext) == "" {
+			continue
+		}
+		exts = appendIfMissing(exts, entry.Ext)
+	}
+	// 索引可能落后于磁盘：以实际附件池文件名为准补齐候选。
+	for _, ext := range svc.assetPoolKeysByHash(scope, ref) {
+		exts = appendIfMissing(exts, ext)
+	}
+	switch len(exts) {
+	case 1:
+		return assetKey(ref, exts[0]), nil
+	case 0:
+		return "", coded(codeAssetNotFound, "附件不存在：%s（附件池中没有该散列名的附件）", ref)
+	default:
+		sort.Strings(exts)
+		candidates := make([]string, 0, len(exts))
+		for _, ext := range exts {
+			candidates = append(candidates, assetKey(ref, ext))
+		}
+		return "", coded(codeAssetNotFound, "附件引用 %s 不明确：附件池中存在多个同散列附件（%s），请携带完整扩展名后再试", ref, strings.Join(candidates, "、"))
+	}
+}
+
+// assetPoolKeysByHash 扫描附件池磁盘文件，返回同 hash 的扩展名清单（索引未收录的新文件也能命中）。
+func (svc *service) assetPoolKeysByHash(scope string, assetID string) []string {
+	assetsRoot, err := svc.resolvePath(scope, assetsDir)
+	if err != nil {
+		return nil
+	}
+	exts := []string{}
+	for _, cat := range []string{"images", "videos", "docs"} {
+		months, _ := os.ReadDir(filepath.Join(assetsRoot, cat))
+		for _, month := range months {
+			if !month.IsDir() {
+				continue
+			}
+			files, _ := os.ReadDir(filepath.Join(assetsRoot, cat, month.Name()))
+			for _, file := range files {
+				if file.IsDir() {
+					continue
+				}
+				fileAssetID, ext := parseAssetFileName(file.Name())
+				if fileAssetID != assetID || ext == "" {
+					continue
+				}
+				exts = appendIfMissing(exts, ext)
+			}
+		}
+	}
+	return exts
+}
+
 func (svc *service) readAssetDataURL(scope string, assetID string, ext string) (string, error) {
 	rel, err := svc.resolveAssetPath(scope, assetID, ext)
 	if err != nil {
@@ -239,15 +310,27 @@ func (svc *service) permanentlyDeleteAsset(scope string, assetID string, ext str
 	return svc.removeAssetFromIndex(scope, assetID, ext)
 }
 
+// updateAssetUserMetadata 更新附件的可编辑元数据。
+// assetId 允许只传裸 hash（不含 .ext）：未显式提供 ext 时在附件池中解析唯一命中项，
+// 找不到或同 hash 存在多个扩展名时快速失败并带 ASSET_NOT_FOUND。
 func (svc *service) updateAssetUserMetadata(scope string, assetID string, ext string, raw json.RawMessage) (assetPoolItem, error) {
-	key := assetKey(assetID, ext)
+	reference := strings.TrimSpace(assetID)
+	if strings.TrimSpace(ext) == "" && reference != "" && !strings.Contains(reference, ".") {
+		resolved, err := svc.resolveAssetReference(scope, reference)
+		if err != nil {
+			return assetPoolItem{}, err
+		}
+		reference = resolved
+	}
+	id, resolvedExt := parseAssetFileName(reference)
+	key := assetKey(id, nonEmpty(resolvedExt, ext))
 	idx, err := svc.ensureAssetIndex(scope)
 	if err != nil {
 		return assetPoolItem{}, err
 	}
 	entry, ok := idx.Assets[key]
 	if !ok || strings.TrimSpace(entry.Path) == "" {
-		return assetPoolItem{}, errors.New("附件档案不存在")
+		return assetPoolItem{}, coded(codeAssetNotFound, "附件档案不存在：%s", key)
 	}
 	var input assetUserMetadataInput
 	if err := json.Unmarshal(raw, &input); err != nil {

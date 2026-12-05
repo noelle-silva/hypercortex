@@ -71,6 +71,21 @@ func TestConvergeErrorCode(t *testing.T) {
 	if got := convergeErrorCode("hypercortex.favorites.addItem", duplicate); got != "DUPLICATE_FAVORITE" {
 		t.Fatalf("duplicate favorite code = %q", got)
 	}
+	upToDate := coded(codeAlreadyUpToDate, "当前内容与最新发布版本一致，无需重复发布")
+	if got := convergeErrorCode("hypercortex.notes.versions.publish", upToDate); got != "ALREADY_UP_TO_DATE" {
+		t.Fatalf("already up to date code = %q", got)
+	}
+	for name, err := range map[string]error{
+		"unknown face setting": coded(codeUnknownFaceSetting, "未知设置项"),
+		"invalid face setting": coded(codeInvalidFaceSetting, "设置值非法"),
+		"face not found":       coded(codeFaceNotFound, "面不存在"),
+		"duplicate face kind":  coded(codeDuplicateFaceKind, "重复面类型"),
+		"asset not found":      coded(codeAssetNotFound, "附件不存在"),
+	} {
+		if got := convergeErrorCode("hypercortex.notes.saveFaces", err); got == "" {
+			t.Fatalf("%s code missing", name)
+		}
+	}
 	escape := coded(codePathEscape, "不允许路径越界")
 	if got := convergeErrorCode("hypercortex.notes.loadManifest", escape); got != "PATH_ESCAPE" {
 		t.Fatalf("path escape code = %q", got)

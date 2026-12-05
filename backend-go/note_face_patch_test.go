@@ -13,7 +13,7 @@ func TestPatchNoteFaceReplacesTextIncrementally(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := testRepoID(t, svc)
-	created, err := svc.saveNoteFaces(scope, json.RawMessage(`{"title":"补丁目标","faces":[{"kind":"markdown","content":"第一段\n目标文本\n第三段"}]}`), 0)
+	created, err := svc.saveNoteFaces(scope, json.RawMessage(`{"title":"补丁目标","faces":[{"kind":"markdown","content":"第一段\n目标文本\n第三段"}]}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestPatchNoteFaceReplacesTextIncrementally(t *testing.T) {
 	packageDir := meta.Dir
 
 	// 精准替换：只有目标文本被替换，其余内容保持原样。
-	if _, err := svc.patchNoteFace(scope, packageDir, "text", "目标文本", "替换后", false, 0); err != nil {
+	if _, err := svc.patchNoteFace(scope, packageDir, "text", "目标文本", "替换后", false, nil); err != nil {
 		t.Fatalf("patchNoteFace failed: %v", err)
 	}
 	doc, err := svc.loadNoteFace(scope, packageDir, "text")
@@ -44,15 +44,15 @@ func TestPatchNoteFaceReplacesTextIncrementally(t *testing.T) {
 	}
 
 	// 未找到旧文本快速失败。
-	if _, err := svc.patchNoteFace(scope, packageDir, "text", "不存在的文本", "x", false, 0); err == nil {
+	if _, err := svc.patchNoteFace(scope, packageDir, "text", "不存在的文本", "x", false, nil); err == nil {
 		t.Fatal("missing oldString must be rejected")
 	}
 	// 空旧文本快速失败。
-	if _, err := svc.patchNoteFace(scope, packageDir, "text", "", "x", false, 0); err == nil {
+	if _, err := svc.patchNoteFace(scope, packageDir, "text", "", "x", false, nil); err == nil {
 		t.Fatal("blank oldString must be rejected")
 	}
 	// 面不存在快速失败。
-	if _, err := svc.patchNoteFace(scope, packageDir, "missing", "替换后", "x", false, 0); err == nil {
+	if _, err := svc.patchNoteFace(scope, packageDir, "missing", "替换后", "x", false, nil); err == nil {
 		t.Fatal("missing face must be rejected")
 	}
 }
@@ -63,7 +63,7 @@ func TestPatchNoteFaceUniquenessAndReplaceAll(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := testRepoID(t, svc)
-	created, err := svc.saveNoteFaces(scope, json.RawMessage(`{"title":"补丁目标","faces":[{"kind":"markdown","content":"重复 重复 保留"}]}`), 0)
+	created, err := svc.saveNoteFaces(scope, json.RawMessage(`{"title":"补丁目标","faces":[{"kind":"markdown","content":"重复 重复 保留"}]}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,11 +74,11 @@ func TestPatchNoteFaceUniquenessAndReplaceAll(t *testing.T) {
 	packageDir := meta.Dir
 
 	// 不唯一且未开启 replaceAll：快速失败。
-	if _, err := svc.patchNoteFace(scope, packageDir, "text", "重复", "唯一", false, 0); err == nil {
+	if _, err := svc.patchNoteFace(scope, packageDir, "text", "重复", "唯一", false, nil); err == nil {
 		t.Fatal("ambiguous oldString must be rejected")
 	}
 	// replaceAll：全部替换。
-	if _, err := svc.patchNoteFace(scope, packageDir, "text", "重复", "唯一", true, 0); err != nil {
+	if _, err := svc.patchNoteFace(scope, packageDir, "text", "重复", "唯一", true, nil); err != nil {
 		t.Fatalf("replaceAll patch failed: %v", err)
 	}
 	doc, err := svc.loadNoteFace(scope, packageDir, "text")
@@ -98,7 +98,7 @@ func TestPatchNoteFaceExpectedVersionGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := testRepoID(t, svc)
-	created, err := svc.saveNoteFaces(scope, json.RawMessage(`{"title":"保险丝","faces":[{"kind":"markdown","content":"原始内容"}]}`), 0)
+	created, err := svc.saveNoteFaces(scope, json.RawMessage(`{"title":"保险丝","faces":[{"kind":"markdown","content":"原始内容"}]}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestPatchNoteFaceExpectedVersionGuard(t *testing.T) {
 	version := meta.UpdatedAtMs
 
 	// 期望版本不一致：拒绝写入，内容与版本保持不变，错误回报当前版本。
-	_, err = svc.patchNoteFace(scope, packageDir, "text", "原始内容", "被拒绝的修改", false, version+1000)
+	_, err = svc.patchNoteFace(scope, packageDir, "text", "原始内容", "被拒绝的修改", false, versionPtr(version+1000))
 	if err == nil {
 		t.Fatal("mismatching expectedVersion must be rejected")
 	}
@@ -126,7 +126,7 @@ func TestPatchNoteFaceExpectedVersionGuard(t *testing.T) {
 	}
 
 	// 期望版本一致：写入成功，结果携带写入后的新版本。
-	result, err := svc.patchNoteFace(scope, packageDir, "text", "原始内容", "第一次修改", false, version)
+	result, err := svc.patchNoteFace(scope, packageDir, "text", "原始内容", "第一次修改", false, versionPtr(version))
 	if err != nil {
 		t.Fatalf("matching expectedVersion must be accepted: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestPatchNoteFaceExpectedVersionGuard(t *testing.T) {
 	}
 
 	// 闭环：用返回的新版本继续修改被接受。
-	if _, err := svc.patchNoteFace(scope, packageDir, "text", "第一次修改", "第二次修改", false, nextVersion); err != nil {
+	if _, err := svc.patchNoteFace(scope, packageDir, "text", "第一次修改", "第二次修改", false, versionPtr(nextVersion)); err != nil {
 		t.Fatalf("closed-loop patch with returned version failed: %v", err)
 	}
 }
@@ -155,7 +155,7 @@ func TestPatchFaceDispatchHonorsExpectedVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := testRepoID(t, svc)
-	created, err := svc.saveNoteFaces(scope, json.RawMessage(`{"title":"RPC 保险丝","faces":[{"kind":"markdown","content":"RPC 内容"}]}`), 0)
+	created, err := svc.saveNoteFaces(scope, json.RawMessage(`{"title":"RPC 保险丝","faces":[{"kind":"markdown","content":"RPC 内容"}]}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

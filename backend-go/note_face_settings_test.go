@@ -19,13 +19,13 @@ func TestSaveNoteFaceSettingsPatchSemantics(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "html", "kind": "html", "content": "<div>hi</div>"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save html face failed: %v", err)
 	}
 	packageDir := created.(map[string]any)["meta"].(noteMeta).Dir
 	// 初始设置经统一设置通道写入，随后以补丁语义逐步调整。
-	if _, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"fixedScale": 0.8, "displayMode": "fit-window"}), 0); err != nil {
+	if _, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"fixedScale": 0.8, "displayMode": "fit-window"}), nil); err != nil {
 		t.Fatalf("save face settings failed: %v", err)
 	}
 	manifest, err := svc.loadNoteManifest(testRepoID(t, svc), packageDir)
@@ -41,7 +41,7 @@ func TestSaveNoteFaceSettingsPatchSemantics(t *testing.T) {
 	}
 
 	// 只改缩放：显示方式必须保留。
-	patched, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"fixedScale": 0.5}), 0)
+	patched, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"fixedScale": 0.5}), nil)
 	if err != nil {
 		t.Fatalf("save face settings failed: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestSaveNoteFaceSettingsPatchSemantics(t *testing.T) {
 	}
 
 	// null 删除缩放：显示方式仍然保留。
-	cleared, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"fixedScale": nil}), 0)
+	cleared, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"fixedScale": nil}), nil)
 	if err != nil {
 		t.Fatalf("clear fixedScale failed: %v", err)
 	}
@@ -67,23 +67,91 @@ func TestSaveNoteFaceSettingsPatchSemantics(t *testing.T) {
 		t.Fatalf("displayMode lost by clear: %q", got)
 	}
 
-	// 非法显示方式被协议拒绝：快速失败，不留下「写了但没生效」的假成功。
-	if _, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"displayMode": "weird"}), 0); err == nil {
-		t.Fatal("invalid displayMode must fail fast")
-	}
-	// 未声明的设置项同样快速失败，并指明该面类型。
-	if _, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"novaProbe": "SENTINEL"}), 0); err == nil {
-		t.Fatal("undeclared setting must fail fast")
-	} else if !strings.Contains(err.Error(), "novaProbe") || !strings.Contains(err.Error(), "html") {
-		t.Fatalf("undeclared setting error must name key and kind: %v", err)
-	}
-	valid, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"displayMode": "natural"}), 0)
+	// 四类设置补丁错误各自给出准确原因与机器可读错误码，且不产生任何写入。
+	assertFaceSettingsRejected(t, svc, packageDir, "html",
+		map[string]any{"novaProbe": "SENTINEL"}, codeUnknownFaceSetting, "novaProbe", "html", "可用设置项")
+	assertFaceSettingsRejected(t, svc, packageDir, "html",
+		map[string]any{"fixedScale": "0.5"}, codeInvalidFaceSetting, "fixedScale", "数值", "字符串")
+	assertFaceSettingsRejected(t, svc, packageDir, "html",
+		map[string]any{"displayMode": map[string]any{"a": 1}}, codeInvalidFaceSetting, "displayMode", "字符串", "对象")
+	assertFaceSettingsRejected(t, svc, packageDir, "html",
+		map[string]any{"displayMode": "bogus"}, codeInvalidFaceSetting, "displayMode", "bogus", "可选值")
+	assertFaceSettingsRejected(t, svc, packageDir, "html",
+		map[string]any{"fixedScale": 5}, codeInvalidFaceSetting, "fixedScale", "5", "0.25", "2")
+	assertFaceSettingsRejected(t, svc, packageDir, "html",
+		map[string]any{"fixedScale": 0.1}, codeInvalidFaceSetting, "fixedScale", "0.1", "0.25", "2")
+	valid, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"displayMode": "natural"}), nil)
 	if err != nil {
 		t.Fatalf("save displayMode failed: %v", err)
 	}
 	validFace := valid.(map[string]any)["manifest"].(noteManifest).Faces["html"]
 	if got := asString(validFace.Settings["displayMode"]); got != "natural" {
 		t.Fatalf("displayMode = %q, want natural", got)
+	}
+}
+
+// assertFaceSettingsRejected 断言面设置补丁被拒绝：错误码正确且错误文案包含全部关键片段。
+func assertFaceSettingsRejected(t *testing.T, svc *service, packageDir string, faceID string, patch map[string]any, wantCode string, fragments ...string) {
+	t.Helper()
+	_, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, faceID, mustJSONRaw(t, patch), nil)
+	if err == nil {
+		t.Fatalf("patch %#v must be rejected", patch)
+	}
+	if code := errorCodeOf(err); code != wantCode {
+		t.Fatalf("patch %#v code = %q, want %q (err: %v)", patch, code, wantCode, err)
+	}
+	for _, fragment := range fragments {
+		if !strings.Contains(err.Error(), fragment) {
+			t.Fatalf("patch %#v error missing %q: %v", patch, fragment, err)
+		}
+	}
+}
+
+// 声明没有设置项的面：非空补丁中的任何 key 直接拒绝并报 UNKNOWN_FACE_SETTING；
+// 空对象补丁仍可无副作用探读，不修改 updatedAtMs。
+func TestSaveNoteFaceSettingsRejectsUnknownKeysOnPlainFace(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.ensureRoots(); err != nil {
+		t.Fatal(err)
+	}
+	created, err := svc.saveNoteFaces(testRepoID(t, svc), mustJSONRaw(t, map[string]any{
+		"id":    "face-settings-plain-1",
+		"title": "无设置面",
+		"faces": []map[string]any{
+			{"faceId": "text", "kind": "markdown", "content": "正文"},
+		},
+	}), nil)
+	if err != nil {
+		t.Fatalf("create note failed: %v", err)
+	}
+	packageDir := created.(map[string]any)["meta"].(noteMeta).Dir
+	before, err := svc.loadNoteManifest(testRepoID(t, svc), packageDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 任意非空补丁：拒绝并说明该面不支持任何设置项。
+	assertFaceSettingsRejected(t, svc, packageDir, "text",
+		map[string]any{"whatever": "x"}, codeUnknownFaceSetting, "whatever", "markdown", "未声明任何设置项")
+
+	after, err := svc.loadNoteManifest(testRepoID(t, svc), packageDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.UpdatedAtMs != before.UpdatedAtMs {
+		t.Fatalf("rejected patch advanced version: %v -> %v", before.UpdatedAtMs, after.UpdatedAtMs)
+	}
+
+	// 空对象：无副作用探读，版本原样不动。
+	probe, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "text", mustJSONRaw(t, map[string]any{}), nil)
+	if err != nil {
+		t.Fatalf("empty settings probe failed: %v", err)
+	}
+	if probe.(map[string]any)["changed"] != false {
+		t.Fatalf("empty probe changed = %#v", probe.(map[string]any)["changed"])
+	}
+	if got := probe.(map[string]any)["version"].(float64); got != before.UpdatedAtMs {
+		t.Fatalf("empty probe version = %v, want %v", got, before.UpdatedAtMs)
 	}
 }
 
@@ -99,12 +167,12 @@ func TestSaveNoteFaceSettingsNoOpDoesNotBumpVersion(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "html", "kind": "html", "content": "<div>hi</div>"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save html face failed: %v", err)
 	}
 	packageDir := created.(map[string]any)["meta"].(noteMeta).Dir
-	if _, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"displayMode": "natural"}), 0); err != nil {
+	if _, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"displayMode": "natural"}), nil); err != nil {
 		t.Fatalf("save displayMode failed: %v", err)
 	}
 	before, err := svc.loadNoteManifest(testRepoID(t, svc), packageDir)
@@ -113,7 +181,7 @@ func TestSaveNoteFaceSettingsNoOpDoesNotBumpVersion(t *testing.T) {
 	}
 
 	// 空补丁：不改变任何东西，版本号必须原样不动。
-	empty, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{}), 0)
+	empty, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{}), nil)
 	if err != nil {
 		t.Fatalf("empty patch failed: %v", err)
 	}
@@ -126,7 +194,7 @@ func TestSaveNoteFaceSettingsNoOpDoesNotBumpVersion(t *testing.T) {
 	}
 
 	// 重复提交同值：同样是无操作。
-	same, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"displayMode": "natural"}), 0)
+	same, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"displayMode": "natural"}), nil)
 	if err != nil {
 		t.Fatalf("same value patch failed: %v", err)
 	}
@@ -142,7 +210,7 @@ func TestSaveNoteFaceSettingsNoOpDoesNotBumpVersion(t *testing.T) {
 		t.Fatalf("version advanced by no-op: %v -> %v", before.UpdatedAtMs, after.UpdatedAtMs)
 	}
 	// 真正改变值时才推进版本。
-	changed, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"fixedScale": 0.5}), 0)
+	changed, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"fixedScale": 0.5}), nil)
 	if err != nil {
 		t.Fatalf("real change failed: %v", err)
 	}
@@ -165,7 +233,7 @@ func TestSaveNoteFaceFaceKindsCreatesDefaultFaces(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "hello"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save note with faceKinds failed: %v", err)
 	}
@@ -205,7 +273,7 @@ func TestSaveNoteFaceFaceKindsCreatesDefaultFaces(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "hello again"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("second save failed: %v", err)
 	}
@@ -232,7 +300,7 @@ func TestSaveNoteFaceFaceKindsCreatesMissingFaces(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "html", "kind": "html", "content": "<div>draft</div>"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save html face with faceKinds failed: %v", err)
 	}
@@ -283,7 +351,7 @@ func TestFaceKindsDoNotReorderExistingNote(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "text", "kind": "markdown", "content": "updated"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save note face failed: %v", err)
 	}
@@ -305,12 +373,12 @@ func TestSaveHtmlFaceKeepsDisplayModeSettings(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "html", "kind": "html", "content": "<div>one</div>"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save html face failed: %v", err)
 	}
 	packageDir := created.(map[string]any)["meta"].(noteMeta).Dir
-	if _, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"displayMode": "natural"}), 0); err != nil {
+	if _, err := svc.saveNoteFaceSettings(testRepoID(t, svc), packageDir, "html", mustJSONRaw(t, map[string]any{"displayMode": "natural"}), nil); err != nil {
 		t.Fatalf("save displayMode failed: %v", err)
 	}
 
@@ -321,7 +389,7 @@ func TestSaveHtmlFaceKeepsDisplayModeSettings(t *testing.T) {
 		"faces": []map[string]any{
 			{"faceId": "html", "kind": "html", "content": "<div>two</div>"},
 		},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatalf("save html face content failed: %v", err)
 	}

@@ -15,7 +15,7 @@ func TestCreateFavoriteFolderCreatesFolderAndRef(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := testRepoID(t, svc)
-	result, err := svc.createFavoriteFolder(scope, "", "读书笔记", "读书记录")
+	result, err := svc.createFavoriteFolder(scope, "", "读书笔记", "读书记录", "", nil)
 	if err != nil {
 		t.Fatalf("createFavoriteFolder failed: %v", err)
 	}
@@ -48,10 +48,10 @@ func TestCreateFavoriteFolderRejectsInvalidInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := testRepoID(t, svc)
-	if _, err := svc.createFavoriteFolder(scope, "", "   ", ""); err == nil || !strings.Contains(err.Error(), "标题不能为空") {
+	if _, err := svc.createFavoriteFolder(scope, "", "   ", "", "", nil); err == nil || !strings.Contains(err.Error(), "标题不能为空") {
 		t.Fatalf("empty title err = %v", err)
 	}
-	if _, err := svc.createFavoriteFolder(scope, "ghost", "子夹", ""); err == nil || !strings.Contains(err.Error(), "收藏夹不存在") {
+	if _, err := svc.createFavoriteFolder(scope, "ghost", "子夹", "", "", nil); err == nil || !strings.Contains(err.Error(), "收藏夹不存在") {
 		t.Fatalf("missing parent err = %v", err)
 	}
 }
@@ -63,13 +63,13 @@ func TestUpdateFavoriteFolderPatchesFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := testRepoID(t, svc)
-	created, err := svc.createFavoriteFolder(scope, "", "旧标题", "旧说明")
+	created, err := svc.createFavoriteFolder(scope, "", "旧标题", "旧说明", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	folderID := created.(map[string]any)["folderId"].(string)
 
-	result, err := svc.updateFavoriteFolder(scope, folderID, json.RawMessage(`{"title":"新标题"}`))
+	result, err := svc.updateFavoriteFolder(scope, folderID, json.RawMessage(`{"title":"新标题"}`), nil)
 	if err != nil {
 		t.Fatalf("updateFavoriteFolder failed: %v", err)
 	}
@@ -85,14 +85,14 @@ func TestUpdateFavoriteFolderPatchesFields(t *testing.T) {
 		t.Fatalf("folder = %#v", folder)
 	}
 
-	unchanged, err := svc.updateFavoriteFolder(scope, folderID, json.RawMessage(`{"title":"新标题"}`))
+	unchanged, err := svc.updateFavoriteFolder(scope, folderID, json.RawMessage(`{"title":"新标题"}`), nil)
 	if err != nil {
 		t.Fatalf("idempotent update failed: %v", err)
 	}
 	if unchanged.(map[string]any)["changed"] != false {
 		t.Fatalf("unchanged = %#v", unchanged)
 	}
-	if _, err := svc.updateFavoriteFolder(scope, folderID, json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "至少提供") {
+	if _, err := svc.updateFavoriteFolder(scope, folderID, json.RawMessage(`{}`), nil); err == nil || !strings.Contains(err.Error(), "至少提供") {
 		t.Fatalf("empty patch err = %v", err)
 	}
 }
@@ -110,22 +110,22 @@ func TestAddFavoriteItemValidatesTargetsAndDuplicates(t *testing.T) {
 	}
 	noteID := created.(map[string]any)["meta"].(noteMeta).ID
 
-	if _, err := svc.addFavoriteItem(scope, "", "note", noteID); err != nil {
+	if _, err := svc.addFavoriteItem(scope, "", "note", noteID, nil); err != nil {
 		t.Fatalf("add note failed: %v", err)
 	}
-	if _, err := svc.addFavoriteItem(scope, "", "note", noteID); err == nil || !strings.Contains(err.Error(), "已存在") {
+	if _, err := svc.addFavoriteItem(scope, "", "note", noteID, nil); err == nil || !strings.Contains(err.Error(), "已存在") {
 		t.Fatalf("duplicate add err = %v", err)
 	}
-	if _, err := svc.addFavoriteItem(scope, "", "note", "ghost-note"); err == nil || !strings.Contains(err.Error(), "笔记不存在") {
+	if _, err := svc.addFavoriteItem(scope, "", "note", "ghost-note", nil); err == nil || !strings.Contains(err.Error(), "笔记不存在") {
 		t.Fatalf("missing note err = %v", err)
 	}
-	if _, err := svc.addFavoriteItem(scope, "", "asset", "ghost.txt"); err == nil || !strings.Contains(err.Error(), "附件不存在") {
+	if _, err := svc.addFavoriteItem(scope, "", "asset", "ghost.txt", nil); err == nil || !strings.Contains(err.Error(), "附件不存在") {
 		t.Fatalf("missing asset err = %v", err)
 	}
-	if _, err := svc.addFavoriteItem(scope, "", "folder", "root"); err == nil || !strings.Contains(err.Error(), "自身") {
+	if _, err := svc.addFavoriteItem(scope, "", "folder", "root", nil); err == nil || !strings.Contains(err.Error(), "自身") {
 		t.Fatalf("self folder err = %v", err)
 	}
-	if _, err := svc.addFavoriteItem(scope, "", "weird", "x"); err == nil || !strings.Contains(err.Error(), "未知收藏条目类型") {
+	if _, err := svc.addFavoriteItem(scope, "", "weird", "x", nil); err == nil || !strings.Contains(err.Error(), "未知收藏条目类型") {
 		t.Fatalf("unknown kind err = %v", err)
 	}
 }
@@ -142,10 +142,10 @@ func TestRemoveFavoriteItemDetachesRefOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteID := created.(map[string]any)["meta"].(noteMeta).ID
-	if _, err := svc.addFavoriteItem(scope, "", "note", noteID); err != nil {
+	if _, err := svc.addFavoriteItem(scope, "", "note", noteID, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.removeFavoriteItem(scope, "", "note", noteID); err != nil {
+	if _, err := svc.removeFavoriteItem(scope, "", "note", noteID, nil); err != nil {
 		t.Fatalf("removeFavoriteItem failed: %v", err)
 	}
 	doc, _, err := svc.tryLoadFavorites(scope)
@@ -159,7 +159,7 @@ func TestRemoveFavoriteItemDetachesRefOnly(t *testing.T) {
 	if _, err := svc.loadNoteManifest(scope, created.(map[string]any)["meta"].(noteMeta).Dir); err != nil {
 		t.Fatalf("note removed unexpectedly: %v", err)
 	}
-	if _, err := svc.removeFavoriteItem(scope, "", "note", noteID); err == nil || !strings.Contains(err.Error(), "没有该条目") {
+	if _, err := svc.removeFavoriteItem(scope, "", "note", noteID, nil); err == nil || !strings.Contains(err.Error(), "没有该条目") {
 		t.Fatalf("missing ref err = %v", err)
 	}
 }
@@ -171,7 +171,7 @@ func TestMoveFavoriteItemTransfersBetweenFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := testRepoID(t, svc)
-	createdFolder, err := svc.createFavoriteFolder(scope, "", "目标夹", "")
+	createdFolder, err := svc.createFavoriteFolder(scope, "", "目标夹", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,11 +181,11 @@ func TestMoveFavoriteItemTransfersBetweenFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteID := createdNote.(map[string]any)["meta"].(noteMeta).ID
-	if _, err := svc.addFavoriteItem(scope, "root", "note", noteID); err != nil {
+	if _, err := svc.addFavoriteItem(scope, "root", "note", noteID, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := svc.moveFavoriteItem(scope, "root", targetFolder, "note", noteID); err != nil {
+	if _, err := svc.moveFavoriteItem(scope, "root", targetFolder, "note", noteID, nil); err != nil {
 		t.Fatalf("moveFavoriteItem failed: %v", err)
 	}
 	doc, _, err := svc.tryLoadFavorites(scope)
@@ -201,10 +201,10 @@ func TestMoveFavoriteItemTransfersBetweenFolders(t *testing.T) {
 	if len(refs) != 1 || refs[0].TargetID != noteID {
 		t.Fatalf("target refs = %#v", refs)
 	}
-	if _, err := svc.moveFavoriteItem(scope, targetFolder, "root", "note", noteID); err != nil {
+	if _, err := svc.moveFavoriteItem(scope, targetFolder, "root", "note", noteID, nil); err != nil {
 		t.Fatalf("move back failed: %v", err)
 	}
-	if _, err := svc.moveFavoriteItem(scope, "root", "root", "note", noteID); err == nil || !strings.Contains(err.Error(), "相同") {
+	if _, err := svc.moveFavoriteItem(scope, "root", "root", "note", noteID, nil); err == nil || !strings.Contains(err.Error(), "相同") {
 		t.Fatalf("same folder err = %v", err)
 	}
 }
@@ -216,18 +216,18 @@ func TestAddFavoriteFolderRejectsCycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := testRepoID(t, svc)
-	parent, err := svc.createFavoriteFolder(scope, "root", "父夹", "")
+	parent, err := svc.createFavoriteFolder(scope, "root", "父夹", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	parentID := parent.(map[string]any)["folderId"].(string)
-	child, err := svc.createFavoriteFolder(scope, parentID, "子夹", "")
+	child, err := svc.createFavoriteFolder(scope, parentID, "子夹", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	childID := child.(map[string]any)["folderId"].(string)
 	// 把父夹放进子夹：形成环，必须拒绝。
-	if _, err := svc.addFavoriteItem(scope, childID, "folder", parentID); err == nil || !strings.Contains(err.Error(), "环") {
+	if _, err := svc.addFavoriteItem(scope, childID, "folder", parentID, nil); err == nil || !strings.Contains(err.Error(), "环") {
 		t.Fatalf("cycle err = %v", err)
 	}
 }
@@ -255,7 +255,7 @@ func TestReorderFavoriteItemsByRefOrder(t *testing.T) {
 	idB := second.(map[string]any)["meta"].(noteMeta).ID
 	idC := third.(map[string]any)["meta"].(noteMeta).ID
 	for _, id := range []string{idA, idB, idC} {
-		if _, err := svc.addFavoriteItem(scope, "root", "note", id); err != nil {
+		if _, err := svc.addFavoriteItem(scope, "root", "note", id, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -264,7 +264,7 @@ func TestReorderFavoriteItemsByRefOrder(t *testing.T) {
 		{Kind: "note", TargetID: idC},
 		{Kind: "note", TargetID: idA},
 		{Kind: "note", TargetID: idB},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("reorderFavoriteItems failed: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestReorderFavoriteItemsByRefOrder(t *testing.T) {
 	// 清单只列部分条目：未列出的保留在末尾。
 	partial, err := svc.reorderFavoriteItems(scope, "root", []favoriteRefIdentity{
 		{Kind: "note", TargetID: idB},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("partial reorder failed: %v", err)
 	}
@@ -319,11 +319,11 @@ func TestUpdateFavoriteItemLayoutByIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteID := created.(map[string]any)["meta"].(noteMeta).ID
-	if _, err := svc.addFavoriteItem(scope, "root", "note", noteID); err != nil {
+	if _, err := svc.addFavoriteItem(scope, "root", "note", noteID, nil); err != nil {
 		t.Fatal(err)
 	}
 	layout := favoriteGridLayout{X: 3, Y: 1, W: 2, H: 4}
-	if _, err := svc.updateFavoriteItemLayout(scope, "root", "note", noteID, layout); err != nil {
+	if _, err := svc.updateFavoriteItemLayout(scope, "root", "note", noteID, layout, nil); err != nil {
 		t.Fatalf("updateFavoriteItemLayout failed: %v", err)
 	}
 	doc, _, err := svc.tryLoadFavorites(scope)
@@ -334,7 +334,7 @@ func TestUpdateFavoriteItemLayoutByIdentity(t *testing.T) {
 	if len(refs) != 1 || refs[0].Layout != layout {
 		t.Fatalf("layout = %#v", refs)
 	}
-	if _, err := svc.updateFavoriteItemLayout(scope, "root", "note", "ghost", layout); err == nil || !strings.Contains(err.Error(), "没有该条目") {
+	if _, err := svc.updateFavoriteItemLayout(scope, "root", "note", "ghost", layout, nil); err == nil || !strings.Contains(err.Error(), "没有该条目") {
 		t.Fatalf("missing ref err = %v", err)
 	}
 }
@@ -346,7 +346,7 @@ func TestDeleteFavoriteFolderRemovesEntity(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := testRepoID(t, svc)
-	created, err := svc.createFavoriteFolder(scope, "", "待删夹", "")
+	created, err := svc.createFavoriteFolder(scope, "", "待删夹", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,11 +356,11 @@ func TestDeleteFavoriteFolderRemovesEntity(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteID := note.(map[string]any)["meta"].(noteMeta).ID
-	if _, err := svc.addFavoriteItem(scope, folderID, "note", noteID); err != nil {
+	if _, err := svc.addFavoriteItem(scope, folderID, "note", noteID, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := svc.deleteFavoriteFolder(scope, folderID); err != nil {
+	if _, err := svc.deleteFavoriteFolder(scope, folderID, nil); err != nil {
 		t.Fatalf("deleteFavoriteFolder failed: %v", err)
 	}
 	doc, _, err := svc.tryLoadFavorites(scope)
@@ -373,10 +373,10 @@ func TestDeleteFavoriteFolderRemovesEntity(t *testing.T) {
 	if _, ok := doc.RefsByFolderID[folderID]; ok {
 		t.Fatalf("folder refs still present: %#v", doc.RefsByFolderID)
 	}
-	if _, err := svc.deleteFavoriteFolder(scope, "root"); err == nil || !strings.Contains(err.Error(), "根收藏夹不能删除") {
+	if _, err := svc.deleteFavoriteFolder(scope, "root", nil); err == nil || !strings.Contains(err.Error(), "根收藏夹不能删除") {
 		t.Fatalf("root delete err = %v", err)
 	}
-	if _, err := svc.deleteFavoriteFolder(scope, "ghost"); err == nil || !strings.Contains(err.Error(), "收藏夹不存在") {
+	if _, err := svc.deleteFavoriteFolder(scope, "ghost", nil); err == nil || !strings.Contains(err.Error(), "收藏夹不存在") {
 		t.Fatalf("missing folder err = %v", err)
 	}
 }
@@ -394,14 +394,14 @@ func TestFavoriteOpsBumpVersionEachWrite(t *testing.T) {
 	}
 	noteID := note.(map[string]any)["meta"].(noteMeta).ID
 
-	first, err := svc.createFavoriteFolder(scope, "", "夹", "")
+	first, err := svc.createFavoriteFolder(scope, "", "夹", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	folderID := first.(map[string]any)["folderId"].(string)
 	version1 := first.(map[string]any)["version"].(float64)
 
-	second, err := svc.addFavoriteItem(scope, folderID, "note", noteID)
+	second, err := svc.addFavoriteItem(scope, folderID, "note", noteID, nil)
 	if err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
@@ -410,7 +410,7 @@ func TestFavoriteOpsBumpVersionEachWrite(t *testing.T) {
 		t.Fatalf("version not bumped: %v", version2)
 	}
 
-	third, err := svc.moveFavoriteItem(scope, folderID, "root", "note", noteID)
+	third, err := svc.moveFavoriteItem(scope, folderID, "root", "note", noteID, nil)
 	if err != nil {
 		t.Fatalf("move failed: %v", err)
 	}
@@ -439,7 +439,7 @@ func TestUpdateNoteMetadataPatchesFieldsAndGuardsVersion(t *testing.T) {
 	version := created.(map[string]any)["manifest"].(noteManifest).UpdatedAtMs
 
 	// 只改标题：简介与标签保留。
-	result, err := svc.updateNoteMetadata(scope, dir, json.RawMessage(`{"title":"新标题"}`), version)
+	result, err := svc.updateNoteMetadata(scope, dir, json.RawMessage(`{"title":"新标题"}`), versionPtr(version))
 	if err != nil {
 		t.Fatalf("updateNoteMetadata failed: %v", err)
 	}
@@ -459,7 +459,7 @@ func TestUpdateNoteMetadataPatchesFieldsAndGuardsVersion(t *testing.T) {
 	}
 
 	// 显式空简介：清空生效。
-	if _, err := svc.updateNoteMetadata(scope, dir, json.RawMessage(`{"description":""}`), newVersion); err != nil {
+	if _, err := svc.updateNoteMetadata(scope, dir, json.RawMessage(`{"description":""}`), versionPtr(newVersion)); err != nil {
 		t.Fatalf("clear description failed: %v", err)
 	}
 	manifest, err = svc.loadNoteManifest(scope, dir)
@@ -471,13 +471,13 @@ func TestUpdateNoteMetadataPatchesFieldsAndGuardsVersion(t *testing.T) {
 	}
 
 	// 旧版本写入：拒绝并回报当前版本。
-	if _, err := svc.updateNoteMetadata(scope, dir, json.RawMessage(`{"title":"越权"}`), version); err == nil || !strings.Contains(err.Error(), "版本不匹配") {
+	if _, err := svc.updateNoteMetadata(scope, dir, json.RawMessage(`{"title":"越权"}`), versionPtr(version)); err == nil || !strings.Contains(err.Error(), "版本不匹配") {
 		t.Fatalf("stale write err = %v", err)
 	}
-	if _, err := svc.updateNoteMetadata(scope, dir, json.RawMessage(`{}`), 0); err == nil || !strings.Contains(err.Error(), "至少提供") {
+	if _, err := svc.updateNoteMetadata(scope, dir, json.RawMessage(`{}`), nil); err == nil || !strings.Contains(err.Error(), "至少提供") {
 		t.Fatalf("empty patch err = %v", err)
 	}
-	if _, err := svc.updateNoteMetadata(scope, dir, json.RawMessage(`{"tags":"not-a-list"}`), 0); err == nil || !strings.Contains(err.Error(), "数组") {
+	if _, err := svc.updateNoteMetadata(scope, dir, json.RawMessage(`{"tags":"not-a-list"}`), nil); err == nil || !strings.Contains(err.Error(), "数组") {
 		t.Fatalf("bad tags err = %v", err)
 	}
 }
@@ -493,7 +493,7 @@ func TestFaceOrderAndSettingsRespectExpectedVersion(t *testing.T) {
 		"id":        "face-guard-1",
 		"title":     "保险丝",
 		"faceKinds": []string{"markdown", "html"},
-	}), 0)
+	}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,14 +503,14 @@ func TestFaceOrderAndSettingsRespectExpectedVersion(t *testing.T) {
 		t.Fatalf("save result must carry version, got %v", version)
 	}
 
-	saved, err := svc.saveNoteFaceOrder(scope, dir, []string{"html", "text"}, version)
+	saved, err := svc.saveNoteFaceOrder(scope, dir, []string{"html", "text"}, versionPtr(version))
 	if err != nil {
 		t.Fatalf("saveNoteFaceOrder failed: %v", err)
 	}
 	if saved.(map[string]any)["version"].(float64) == version {
 		t.Fatalf("face order version not bumped")
 	}
-	if _, err := svc.saveNoteFaceOrder(scope, dir, []string{"text"}, version); err == nil || !strings.Contains(err.Error(), "版本不匹配") {
+	if _, err := svc.saveNoteFaceOrder(scope, dir, []string{"text"}, versionPtr(version)); err == nil || !strings.Contains(err.Error(), "版本不匹配") {
 		t.Fatalf("stale face order err = %v", err)
 	}
 
@@ -518,14 +518,14 @@ func TestFaceOrderAndSettingsRespectExpectedVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := svc.saveNoteFaceSettings(scope, dir, "html", json.RawMessage(`{"displayMode":"natural"}`), current.UpdatedAtMs)
+	settings, err := svc.saveNoteFaceSettings(scope, dir, "html", json.RawMessage(`{"displayMode":"natural"}`), versionPtr(current.UpdatedAtMs))
 	if err != nil {
 		t.Fatalf("saveNoteFaceSettings failed: %v", err)
 	}
 	if settings.(map[string]any)["version"].(float64) == current.UpdatedAtMs {
 		t.Fatalf("face settings version not bumped")
 	}
-	if _, err := svc.saveNoteFaceSettings(scope, dir, "html", json.RawMessage(`{"displayMode":"fit-window"}`), current.UpdatedAtMs); err == nil || !strings.Contains(err.Error(), "版本不匹配") {
+	if _, err := svc.saveNoteFaceSettings(scope, dir, "html", json.RawMessage(`{"displayMode":"fit-window"}`), versionPtr(current.UpdatedAtMs)); err == nil || !strings.Contains(err.Error(), "版本不匹配") {
 		t.Fatalf("stale face settings err = %v", err)
 	}
 }
@@ -575,14 +575,14 @@ func TestFavoriteOpsLeaveNoSideEffectsOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := testRepoID(t, svc)
-	created, err := svc.createFavoriteFolder(scope, "", "夹", "")
+	created, err := svc.createFavoriteFolder(scope, "", "夹", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	folderID := created.(map[string]any)["folderId"].(string)
 	version := created.(map[string]any)["version"].(float64)
 
-	if _, err := svc.addFavoriteItem(scope, folderID, "note", "ghost"); err == nil {
+	if _, err := svc.addFavoriteItem(scope, folderID, "note", "ghost", nil); err == nil {
 		t.Fatal("expected missing note rejection")
 	}
 	doc, _, err := svc.tryLoadFavorites(scope)
