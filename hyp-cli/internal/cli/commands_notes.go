@@ -36,7 +36,7 @@ func runNoteGroup(ctx context.Context, args []string, ioStreams IO) int {
 	case "append":
 		return runNoteAppend(ctx, rest, ioStreams)
 	default:
-		return writeCLIError(ioStreams, "note", "", hasFlag(rest, "--json", ""), fmt.Errorf("unknown note subcommand %q", sub))
+		return runUnknownSubcommand(ioStreams, "note", sub, rest)
 	}
 }
 
@@ -190,6 +190,16 @@ func runNoteRelations(ctx context.Context, args []string, ioStreams IO) int {
 	}
 	if pf.has("section") {
 		arguments["section"] = pf.str("section")
+	} else {
+		// 分页参数只在分段模式下有意义：用 CLI 标志名快速失败，避免请求发出后才被拒绝。
+		if pf.has("limit") {
+			return writeCLIError(ioStreams, hypcore.ActionNoteRelations, pf.str("repo"), pf.flagBool("json"),
+				hypcore.Errorf(hypcore.CodeInvalidArgument, "--limit 需要配合 --section 使用（--section nodes 或 --section edges）"))
+		}
+		if pf.has("offset") {
+			return writeCLIError(ioStreams, hypcore.ActionNoteRelations, pf.str("repo"), pf.flagBool("json"),
+				hypcore.Errorf(hypcore.CodeInvalidArgument, "--offset 需要配合 --section 使用（--section nodes 或 --section edges）"))
+		}
 	}
 	if pf.has("limit") {
 		v, err := pf.intVal("limit")
@@ -247,11 +257,16 @@ func runNoteCreate(ctx context.Context, args []string, ioStreams IO) int {
 	if pf.has("tags") {
 		arguments["tags"] = splitRepeatableList(pf.list("tags"))
 	}
+	faceKinds := splitRepeatableList(pf.list("face-kinds"))
 	if pf.has("face-kinds") {
-		arguments["faceKinds"] = splitRepeatableList(pf.list("face-kinds"))
+		arguments["faceKinds"] = faceKinds
 	}
 	faces, err := collectFacesArg(pf, ioStreams.Stdin)
 	if err != nil {
+		return writeCLIError(ioStreams, hypcore.ActionCreateNote, pf.str("repo"), pf.flagBool("json"), err)
+	}
+	// 建笔记前必须先完整校验面清单：后端一旦建出笔记，正文写入失败就会留下孤儿笔记。
+	if err := validateFacesForWrite(faces, faceKinds); err != nil {
 		return writeCLIError(ioStreams, hypcore.ActionCreateNote, pf.str("repo"), pf.flagBool("json"), err)
 	}
 	if len(faces) > 0 {
@@ -309,8 +324,9 @@ func runNoteWrite(ctx context.Context, args []string, ioStreams IO) int {
 	if pf.has("tags") {
 		arguments["tags"] = splitRepeatableList(pf.list("tags"))
 	}
+	faceKinds := splitRepeatableList(pf.list("face-kinds"))
 	if pf.has("face-kinds") {
-		arguments["faceKinds"] = splitRepeatableList(pf.list("face-kinds"))
+		arguments["faceKinds"] = faceKinds
 	}
 	if pf.has("expected-version") {
 		v, err := pf.floatVal("expected-version")
@@ -319,19 +335,81 @@ func runNoteWrite(ctx context.Context, args []string, ioStreams IO) int {
 		}
 		arguments["expectedVersion"] = v
 	}
+	// 寻址校验先于面内容收集：缺 --dir / --note-id 时不必再读文件或推断面类型。
+	if _, hasDir := arguments["dir"]; !hasDir {
+		if _, hasNoteID := arguments["noteId"]; !hasNoteID {
+			return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"),
+				hypcore.Errorf(hypcore.CodeMissingRequiredArgument, "需要 --dir 或 --note-id 之一来定位要写入的笔记"))
+		}
+	}
+	// 单面快捷方式省略 --face-kind 时，可依据已有笔记的面清单推断目标面类型。
+	pf.singleFaceKindInferrer = func(faceID string) (string, error) {
+		return inferExistingFaceKind(ctx, pf, arguments, faceID), nil
+	}
 	faces, err := collectFacesArg(pf, ioStreams.Stdin)
 	if err != nil {
+		return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"), err)
+	}
+	if err := validateFacesForWrite(faces, faceKinds); err != nil {
 		return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"), err)
 	}
 	if len(faces) > 0 {
 		arguments["faces"] = faces
 	}
-	if _, hasDir := arguments["dir"]; !hasDir {
-		if _, hasNoteID := arguments["noteId"]; !hasNoteID {
-			return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("either --dir or --note-id is required"))
+	return executeAction(ctx, ioStreams, hypcore.ActionWriteNote, pf, arguments)
+}
+
+// inferExistingFaceKind 在 note write 的单面快捷方式省略 --face-kind 时，
+// 从已有笔记的面清单推断目标面类型：
+//   - --face-id 命中已有面：直接沿用该面的类型；
+//   - 笔记恰好只有一个面：沿用该面的类型；
+//   - 其余情况返回空串，交由 singleFaceKind 的既有规则继续判断。
+//
+// 读取失败（笔记尚不存在、网络错误等）不阻断推断：回落既有规则，最终写盘结果以后端裁决为准。
+func inferExistingFaceKind(ctx context.Context, pf *parsedFlags, arguments map[string]any, faceID string) string {
+	request := map[string]any{}
+	for _, key := range []string{"dir", "noteId"} {
+		if value, ok := arguments[key]; ok {
+			request[key] = value
 		}
 	}
-	return executeAction(ctx, ioStreams, hypcore.ActionWriteNote, pf, arguments)
+	input, err := buildCoreInput(hypcore.ActionListFaces, pf, request)
+	if err != nil {
+		return ""
+	}
+	output := hypcore.Execute(ctx, input)
+	if output.Status != hypcore.StatusSuccess {
+		return ""
+	}
+	data, ok := output.Metadata["data"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	faces, _ := data["faces"].([]hypcore.FaceInfo)
+	order, _ := data["faceOrder"].([]string)
+	return faceKindOf(faceID, faces, order)
+}
+
+// faceKindOf 按面标识或「笔记只有一个面」的规则挑出目标面类型；无法确定时返回空串。
+func faceKindOf(faceID string, faces []hypcore.FaceInfo, order []string) string {
+	kindByID := make(map[string]string, len(faces))
+	for _, face := range faces {
+		if strings.TrimSpace(face.FaceID) != "" && strings.TrimSpace(face.Kind) != "" {
+			kindByID[face.FaceID] = face.Kind
+		}
+	}
+	if kind, ok := kindByID[faceID]; ok {
+		return kind
+	}
+	if len(order) == 1 {
+		return kindByID[order[0]]
+	}
+	if len(kindByID) == 1 {
+		for _, kind := range kindByID {
+			return kind
+		}
+	}
+	return ""
 }
 
 func runNotePatchFace(ctx context.Context, args []string, ioStreams IO) int {
@@ -562,31 +640,41 @@ func collectFacesArg(pf *parsedFlags, stdin io.Reader) ([]any, error) {
 	hasBulk := pf.has("faces") || pf.has("faces-file")
 	hasSingle := pf.has("face-kind") || pf.has("face-id") || pf.has("content") || pf.has("content-file")
 	if pf.has("faces") && pf.has("faces-file") {
-		return nil, fmt.Errorf("cannot specify both --faces and --faces-file")
+		return nil, hypcore.Errorf(hypcore.CodeInvalidArgument, "不能同时传入 --faces 与 --faces-file")
 	}
 	if hasBulk && hasSingle {
-		return nil, fmt.Errorf("cannot mix --faces/--faces-file with single-face flags (--face-kind/--face-id/--content/--content-file)")
+		return nil, hypcore.Errorf(hypcore.CodeInvalidArgument, "不能混用 --faces/--faces-file 与单面参数（--face-kind/--face-id/--content/--content-file）")
 	}
 	if hasBulk {
 		raw := pf.str("faces")
+		label := "--faces"
 		if pf.has("faces-file") {
 			text, err := readTextFromFileOrStdin(pf.str("faces-file"), stdin)
 			if err != nil {
 				return nil, err
 			}
 			raw = text
-		}
-		label := "--faces"
-		if pf.has("faces-file") {
 			label = "--faces-file"
 		}
-		return decodeJSONArray(raw, label)
+		items, err := decodeJSONArray(raw, label)
+		if err != nil {
+			return nil, err
+		}
+		faces := make([]any, 0, len(items))
+		for index, item := range items {
+			entry, ok := item.(map[string]any)
+			if !ok {
+				return nil, hypcore.Errorf(hypcore.CodeInvalidArgument, "%s 第 %d 项必须是对象（例如 {\"kind\":\"markdown\",\"content\":\"...\"}）", label, index+1)
+			}
+			faces = append(faces, entry)
+		}
+		return faces, nil
 	}
 	if !hasSingle {
 		return nil, nil
 	}
 	if pf.has("content") && pf.has("content-file") {
-		return nil, fmt.Errorf("cannot specify both --content and --content-file")
+		return nil, hypcore.Errorf(hypcore.CodeInvalidArgument, "不能同时传入 --content 与 --content-file")
 	}
 	kind, err := singleFaceKind(pf)
 	if err != nil {
@@ -608,10 +696,50 @@ func collectFacesArg(pf *parsedFlags, stdin io.Reader) ([]any, error) {
 	return []any{entry}, nil
 }
 
+// validateFacesForWrite 在发请求前本地校验面清单：
+//   - 每项必须带非空 kind；
+//   - 同一清单内同一面类型最多出现一次（--faces 里两个同类型面，或 --face-kinds 重复声明）。
+//
+// --faces 写入面的类型与 --face-kinds 声明的类型相同是正常用法（声明 + 一步写正文），
+// 不属于重复面。快速失败可避免「后端已建笔记、正文却因校验失败写不进去」的孤儿笔记。
+func validateFacesForWrite(faces []any, faceKinds []string) error {
+	seen := map[string]bool{}
+	for index, item := range faces {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			return hypcore.Errorf(hypcore.CodeInvalidArgument, "--faces 第 %d 项必须是对象（例如 {\"kind\":\"markdown\",\"content\":\"...\"}）", index+1)
+		}
+		kind, _ := entry["kind"].(string)
+		kind = strings.TrimSpace(kind)
+		if kind == "" {
+			return hypcore.Errorf(hypcore.CodeInvalidArgument, "--faces 第 %d 项缺少 kind 字段（例如 \"kind\":\"markdown\"）", index+1)
+		}
+		if seen[kind] {
+			return hypcore.Errorf(hypcore.CodeDuplicateFaceKind,
+				"面类型 %s 最多只能有一个面（--faces 第 %d 项重复）；额外内容请合并到同一面，或使用其他面类型", kind, index+1)
+		}
+		seen[kind] = true
+	}
+	declared := map[string]bool{}
+	for index, kind := range faceKinds {
+		trimmed := strings.TrimSpace(kind)
+		if trimmed == "" {
+			continue
+		}
+		if declared[trimmed] {
+			return hypcore.Errorf(hypcore.CodeDuplicateFaceKind,
+				"面类型 %s 最多只能有一个面（--face-kinds 第 %d 项重复）；额外内容请合并到同一面，或使用其他面类型", trimmed, index+1)
+		}
+		declared[trimmed] = true
+	}
+	return nil
+}
+
 // singleFaceKind 决定单面快捷方式的面类型：显式 --face-kind 优先；
 // 省略时回退 --face-kinds 清单（恰好 1 种时自动采用）；
-// 未传 --face-kinds 时仅当未指定 --face-id 或 --face-id 为 text 才默认 markdown。
-// 其余情况（多种 --face-kinds、或非 text 的 --face-id）快速失败，不做猜测。
+// 再回退调用方挂载的推断器（如 note write 依据已有笔记的面清单推断）；
+// 最后仅当未指定 --face-id 或 --face-id 为 text 才默认 markdown。
+// 其余情况（多种 --face-kinds、或无法推断的非 text --face-id）快速失败，不做无依据猜测。
 func singleFaceKind(pf *parsedFlags) (string, error) {
 	if pf.has("face-kind") {
 		if kind := strings.TrimSpace(pf.str("face-kind")); kind != "" {
@@ -623,14 +751,23 @@ func singleFaceKind(pf *parsedFlags) (string, error) {
 	case 1:
 		return faceKinds[0], nil
 	case 0:
-		faceID := strings.TrimSpace(pf.str("face-id"))
-		if faceID == "" || faceID == "text" {
-			return "markdown", nil
-		}
-		return "", fmt.Errorf("--face-id %q requires --face-kind to specify the face type", faceID)
 	default:
-		return "", fmt.Errorf("--face-kinds has multiple kinds (%s); specify the target face type with --face-kind", strings.Join(faceKinds, ","))
+		return "", hypcore.Errorf(hypcore.CodeInvalidArgument,
+			"--face-kinds 含多种面类型（%s）；请用 --face-kind 指明目标面类型", strings.Join(faceKinds, ","))
 	}
+	faceID := strings.TrimSpace(pf.str("face-id"))
+	if pf.singleFaceKindInferrer != nil {
+		if kind, err := pf.singleFaceKindInferrer(faceID); err != nil {
+			return "", err
+		} else if kind != "" {
+			return kind, nil
+		}
+	}
+	if faceID == "" || faceID == "text" {
+		return "markdown", nil
+	}
+	return "", hypcore.Errorf(hypcore.CodeInvalidArgument,
+		"--face-id %q 缺少 --face-kind（无法从已有笔记推断该面的类型）；请显式传入 --face-kind <面类型>", faceID)
 }
 
 func printNoteHelp(w io.Writer) {
@@ -786,7 +923,9 @@ func printNoteWriteHelp(w io.Writer) {
   --face-kinds <k1,k2>     面类型清单（每种面类型最多一个面）
   --faces <JSON>           面内容数组（条目字段仅 faceId / kind / content）
   --faces-file <PATH|->    从文件读取 --faces JSON
-  --face-kind <K>          单面快捷方式：面类型；省略时回退 --face-kinds（恰好 1 种则采用），否则默认 markdown
+  --face-kind <K>          单面快捷方式：面类型；省略时依次回退：
+                           --face-kinds 恰好 1 种 → 已有笔记的面清单推断（--face-id 命中该面则沿用其类型；
+                           笔记只有 1 个面则沿用该面类型）→ 默认 markdown
   --face-id <ID>           单面快捷方式：面标识（缺省用该类型的默认面）
   --content <TEXT>         单面正文内容
   --content-file <PATH|->  从文件读取单面正文（"-" 从 stdin）
@@ -794,7 +933,7 @@ func printNoteWriteHelp(w io.Writer) {
 
 说明:
   本动作只更新已有笔记，目录不存在时快速失败（新建请用 create）。
-  单面快捷方式省略 --face-kind 时与 create 同一推断规则。
+  省略 --face-kind 且提供了 --dir/--note-id 时，会依据已有笔记的面清单推断目标面类型。
   省略 title 时沿用原标题；省略 noteId 时沿用清单中的笔记 id。输出会标明标题是否变更。
   未提交的面保持不变。
 

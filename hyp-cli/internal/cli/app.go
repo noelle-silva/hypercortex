@@ -37,7 +37,8 @@ func ExitCodeForError(code string) int {
 	case hypcore.CodeInvalidArgument, hypcore.CodeUnknownFlag, hypcore.CodeUnknownCommand,
 		hypcore.CodeMissingRequiredArgument, hypcore.CodeInvalidJSON, hypcore.CodeConfirmationRequired,
 		hypcore.CodeOutputBudgetTooSmall, hypcore.CodeUnknownFaceKind, hypcore.CodeUnknownFaceSetting,
-		hypcore.CodeInvalidFaceSetting, hypcore.CodeDuplicateFaceKind:
+		hypcore.CodeInvalidFaceSetting, hypcore.CodeDuplicateFaceKind, hypcore.CodeUnknownSearchField,
+		hypcore.CodePatchNotUnique, hypcore.CodePatchNotFound:
 		return ExitUsage
 	case hypcore.CodeConfigNotFound, hypcore.CodeConfigInvalid, hypcore.CodeConfigIncomplete,
 		hypcore.CodeRepoRequired, hypcore.CodeRepoNotRegistered:
@@ -313,6 +314,11 @@ func writeCoreOutput(ioStreams IO, output hypcore.ExecutionOutput, jsonMode bool
 			}
 			delete(output.Metadata, "data")
 		}
+		// 顶层 error 已承载完整错误文案：metadata 只保留 code / statusLine 等机器字段，
+		// 不再重复一份等长的 error 字符串。
+		if failed && strings.TrimSpace(output.Error) != "" {
+			delete(output.Metadata, "error")
+		}
 		if len(output.Metadata) == 0 {
 			output.Metadata = nil
 		}
@@ -377,6 +383,8 @@ func writeCLIError(ioStreams IO, action string, repo string, jsonMode bool, err 
 }
 
 // classifyErrorCode 给出错误的机器可读码：优先取错误自带的码，缺失时按文案特征兜底归类。
+// CLI 层自行构造的参数 / 用法错误（fmt.Errorf 无码）一律归入 INVALID_ARGUMENT，
+// 确保「本地校验失败」永远不会以 EXECUTION_FAILED 的通用退出码漏出。
 func classifyErrorCode(err error) string {
 	if code := hypcore.ErrorCode(err); code != "" {
 		return code
@@ -384,13 +392,25 @@ func classifyErrorCode(err error) string {
 	if err == nil {
 		return hypcore.CodeExecutionFailed
 	}
-	return classifyFailureCode(err.Error())
+	switch code := classifyFailureCode(err.Error()); code {
+	case hypcore.CodeExecutionFailed:
+		return hypcore.CodeInvalidArgument
+	default:
+		return code
+	}
 }
 
 // classifyFailureCode 按错误消息特征把无码失败归类到标准错误码，保证失败响应永不带空 code。
 func classifyFailureCode(message string) string {
 	lower := strings.ToLower(message)
 	switch {
+	// 后端可读文案兜底：后端未携带结构化错误码时，按稳定中文话术识别校验类失败。
+	case containsAny(message, "旧文本在面内容中不唯一", "不唯一（出现"):
+		return hypcore.CodePatchNotUnique
+	case containsAny(message, "未找到要替换的旧文本", "找不到要替换的旧文本"):
+		return hypcore.CodePatchNotFound
+	case containsAny(message, "未知笔记面类型", "未知面类型", "不支持的面类型"):
+		return hypcore.CodeUnknownFaceKind
 	case strings.Contains(lower, "invalid json"):
 		return hypcore.CodeInvalidJSON
 	case strings.Contains(lower, "unknown flag"):

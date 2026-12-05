@@ -26,7 +26,7 @@ func runConfigGroup(args []string, ioStreams IO) int {
 	case "set":
 		return runConfigSet(rest, ioStreams)
 	default:
-		return writeCLIError(ioStreams, "config", "", hasFlag(rest, "--json", ""), fmt.Errorf("unknown config subcommand %q", sub))
+		return runUnknownSubcommand(ioStreams, "config", sub, rest)
 	}
 }
 
@@ -250,7 +250,7 @@ func runRepoGroup(ctx context.Context, args []string, ioStreams IO) int {
 	case "remove", "rm":
 		return runRepoRemove(rest, ioStreams)
 	default:
-		return writeCLIError(ioStreams, "repo", "", hasFlag(rest, "--json", ""), fmt.Errorf("unknown repo subcommand %q", sub))
+		return runUnknownSubcommand(ioStreams, "repo", sub, rest)
 	}
 }
 
@@ -316,9 +316,10 @@ func runRepoAdd(args []string, ioStreams IO) int {
 		verb = "已更新仓库"
 	}
 	completeness := cfg.CheckCompleteness()
+	warnings := completenessWarnings(completeness)
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s：%s（已注册仓库数：%d）\n", verb, id, len(cfg.Repos))
-	if !completeness.EndpointConfigured {
+	if containsString(warnings, "ENDPOINT_MISSING") {
 		b.WriteString("⚠ 尚未配置访问地址（endpoint），请运行 hyp config set --endpoint <地址> 后再使用远端命令\n")
 	}
 	b.WriteString(fmt.Sprintf("[hyp] action=repo_add repo=local id=%s count=%d", id, len(cfg.Repos)))
@@ -331,9 +332,40 @@ func runRepoAdd(args []string, ioStreams IO) int {
 			"updated":        updated,
 			"count":          len(cfg.Repos),
 			"configComplete": completeness.Complete,
+			"configMissing":  completeness.Missing,
 			"endpointSet":    completeness.EndpointConfigured,
+			"warnings":       warnings,
+			"data":           repoMutationData(id, updated, len(cfg.Repos), completeness, warnings),
 		},
 	}, pf.flagBool("json"))
+}
+
+// completenessWarnings 把配置缺失项转成机器可读告警码：
+// 保存成功（退出码 0）与配置完整性互不影响，调用方据告警码决定是否需要补配置。
+func completenessWarnings(state hypcore.ConfigCompleteness) []string {
+	warnings := make([]string, 0, 2)
+	if !state.EndpointConfigured {
+		warnings = append(warnings, "ENDPOINT_MISSING")
+	}
+	if !state.RepoConfigured {
+		warnings = append(warnings, "NO_REPOS_REGISTERED")
+	}
+	return warnings
+}
+
+// repoMutationData 生成仓库条目变更的结构化 data 视图（--json 顶层 data 与 metadata.data 同源）。
+func repoMutationData(id string, updated bool, count int, state hypcore.ConfigCompleteness, warnings []string) map[string]any {
+	data := map[string]any{
+		"id":             id,
+		"count":          count,
+		"configComplete": state.Complete,
+		"configMissing":  state.Missing,
+		"warnings":       warnings,
+	}
+	if updated {
+		data["updated"] = true
+	}
+	return data
 }
 
 func runRepoRemove(args []string, ioStreams IO) int {
@@ -383,9 +415,10 @@ func runRepoRemove(args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, "repo_remove", "", pf.flagBool("json"), err)
 	}
 	completeness := cfg.CheckCompleteness()
+	warnings := completenessWarnings(completeness)
 	var b strings.Builder
 	fmt.Fprintf(&b, "已移除仓库：%s（剩余仓库数：%d）\n", id, len(cfg.Repos))
-	if !completeness.Complete {
+	if len(warnings) > 0 {
 		b.WriteString(configIncompleteNotice(completeness) + "\n")
 	}
 	b.WriteString(fmt.Sprintf("[hyp] action=repo_remove repo=local id=%s count=%d", id, len(cfg.Repos)))
@@ -397,6 +430,9 @@ func runRepoRemove(args []string, ioStreams IO) int {
 			"id":             id,
 			"count":          len(cfg.Repos),
 			"configComplete": completeness.Complete,
+			"configMissing":  completeness.Missing,
+			"warnings":       warnings,
+			"data":           repoMutationData(id, false, len(cfg.Repos), completeness, warnings),
 		},
 	}, pf.flagBool("json"))
 }

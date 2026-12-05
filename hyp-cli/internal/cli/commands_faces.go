@@ -41,7 +41,7 @@ func runFaceGroup(ctx context.Context, args []string, ioStreams IO) int {
 	case "delete":
 		return runFaceDelete(ctx, rest, ioStreams)
 	default:
-		return writeCLIError(ioStreams, "face", "", hasFlag(rest, "--json", ""), fmt.Errorf("unknown face subcommand %q", sub))
+		return runUnknownSubcommand(ioStreams, "face", sub, rest)
 	}
 }
 

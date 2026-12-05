@@ -130,8 +130,8 @@ var actionArgumentTypes = map[string]string{
 // actionRequiredArguments 覆盖各动作的必填专属参数：未列出的动作没有必填的专属参数。
 // 条件必填（如 update_note_metadata 至少提交一个字段）在动作说明与参数说明中给出。
 var actionRequiredArguments = map[string][]string{
-	hypcore.ActionReadNote:             {"dir"},
-	hypcore.ActionNoteRelations:        {"noteId"},
+	hypcore.ActionReadNote:             {"dir", "noteId"},
+	hypcore.ActionNoteRelations:        {"dir", "noteId"},
 	hypcore.ActionWriteNote:            {"dir", "noteId", "title", "faces"},
 	hypcore.ActionPatchFace:            {"dir", "faceId", "oldString", "newString"},
 	"append_note":                      {"content"},
@@ -405,7 +405,98 @@ func runExecCommand(ctx context.Context, args []string, ioStreams IO) int {
 	if !isKnownAction(action) {
 		return writeCLIError(ioStreams, "exec", pf.str("repo"), pf.flagBool("json"), unknownActionError(action))
 	}
-	return executeAction(ctx, ioStreams, strings.ToLower(action), pf, arguments)
+	action = strings.ToLower(action)
+	if err := validateExecArguments(action, arguments); err != nil {
+		return writeCLIError(ioStreams, "exec", pf.str("repo"), pf.flagBool("json"), err)
+	}
+	return executeAction(ctx, ioStreams, action, pf, arguments)
+}
+
+// validateExecArguments 在直通入口发请求前做与引擎一致的参数校验：
+// 先报未知参数键（附编辑距离候选 did you mean），再一次性点名全部缺失必填项。
+func validateExecArguments(action string, arguments map[string]any) error {
+	allowed := make([]string, 0, len(execCommonArguments)+len(hypcore.ActionArguments(action)))
+	allowed = append(allowed, execCommonArguments...)
+	allowed = append(allowed, hypcore.ActionArguments(action)...)
+	known := make(map[string]bool, len(allowed))
+	for _, key := range allowed {
+		known[key] = true
+	}
+	unknown := make([]string, 0)
+	for key := range arguments {
+		if !known[key] {
+			unknown = append(unknown, key)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		parts := make([]string, 0, len(unknown))
+		for _, key := range unknown {
+			message := key
+			if suggestion := hypcore.SuggestName(key, allowed); suggestion != "" {
+				message += " (did you mean: " + suggestion + "?)"
+			}
+			parts = append(parts, message)
+		}
+		return hypcore.Errorf(hypcore.CodeInvalidArgument,
+			"unknown argument(s) for action %s: %s", action, strings.Join(parts, ", "))
+	}
+	return validateExecRequiredArguments(action, arguments)
+}
+
+// validateExecRequiredArguments 在直通入口发请求前一次性点名全部缺失的必填参数，
+// 而不是让引擎逐个报第一个缺失项。
+// 寻址参数 dir / noteId 是二选一：只有两者都缺失时才同时列出（与必填清单口径一致）；
+// write_note 的 title 在已有笔记寻址时按引擎语义可省略（沿用原标题），不参与必填报错。
+func validateExecRequiredArguments(action string, arguments map[string]any) error {
+	required := requiredActionArguments(action)
+	if len(required) == 0 {
+		return nil
+	}
+	hasAddress := argumentProvided(arguments, "dir") || argumentProvided(arguments, "noteId")
+	missing := make([]string, 0, len(required))
+	for _, key := range required {
+		switch key {
+		case "dir", "noteId":
+			if hasAddress {
+				continue
+			}
+		case "title":
+			if action == hypcore.ActionWriteNote && hasAddress {
+				continue
+			}
+		}
+		if !requiredArgumentProvided(arguments, key) {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return hypcore.Errorf(hypcore.CodeMissingRequiredArgument,
+		"missing required argument(s): %s", strings.Join(missing, ", "))
+}
+
+// requiredArgumentProvided 判断必填参数是否已提供：newString 允许空串（表示删除旧文本），
+// 只要求键真实存在；其余参数缺失、null 与纯空白字符串都视为未提供。
+func requiredArgumentProvided(arguments map[string]any, key string) bool {
+	if key == "newString" {
+		_, ok := arguments[key]
+		return ok
+	}
+	return argumentProvided(arguments, key)
+}
+
+// argumentProvided 判断 JSON 入参是否真正提供了某键：缺失、null 与纯空白字符串都视为未提供。
+func argumentProvided(arguments map[string]any, key string) bool {
+	value, ok := arguments[key]
+	if !ok || value == nil {
+		return false
+	}
+	if text, ok := value.(string); ok {
+		return strings.TrimSpace(text) != ""
+	}
+	return true
 }
 
 // writeActionList 输出全部动作的结构化参数清单：--json 时 data 为动作数组，

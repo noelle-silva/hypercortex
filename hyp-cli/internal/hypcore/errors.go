@@ -22,6 +22,11 @@ const (
 	CodeUnknownFaceSetting      = "UNKNOWN_FACE_SETTING"
 	CodeInvalidFaceSetting      = "INVALID_FACE_SETTING"
 	CodeDuplicateFaceKind       = "DUPLICATE_FACE_KIND"
+	CodeUnknownSearchField      = "UNKNOWN_SEARCH_FIELD"
+
+	// 精确改字的语义失败（调用方输入无法唯一命中）
+	CodePatchNotUnique = "PATCH_NOT_UNIQUE"
+	CodePatchNotFound  = "PATCH_NOT_FOUND"
 
 	// 配置 / 仓库（退出码 3）
 	CodeConfigNotFound    = "CONFIG_NOT_FOUND"

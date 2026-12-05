@@ -28,7 +28,7 @@ func runAssetGroup(ctx context.Context, args []string, ioStreams IO) int {
 	case "update-meta":
 		return runAssetUpdateMeta(ctx, rest, ioStreams)
 	default:
-		return writeCLIError(ioStreams, "asset", "", hasFlag(rest, "--json", ""), fmt.Errorf("unknown asset subcommand %q", sub))
+		return runUnknownSubcommand(ioStreams, "asset", sub, rest)
 	}
 }
 
@@ -193,7 +193,9 @@ func runAssetUpload(ctx context.Context, args []string, ioStreams IO) int {
 			return writeCLIError(ioStreams, hypcore.ActionUploadAssets, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("no files to upload: pass --file PATH, positional paths, --files JSON or --files-file"))
 		}
 		if pf.has("display-name") && len(displayNames) != len(paths) {
-			return writeCLIError(ioStreams, hypcore.ActionUploadAssets, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("--display-name count (%d) must exactly match file count (%d): either omit --display-name or provide one name per file", len(displayNames), len(paths)))
+			return writeCLIError(ioStreams, hypcore.ActionUploadAssets, pf.str("repo"), pf.flagBool("json"),
+				hypcore.Errorf(hypcore.CodeInvalidArgument,
+					"--display-name 数量（%d）必须与文件数量（%d）完全一致：请要么省略 --display-name，要么为每个文件提供一个显示名", len(displayNames), len(paths)))
 		}
 		items := make([]any, 0, len(paths))
 		for i, p := range paths {
