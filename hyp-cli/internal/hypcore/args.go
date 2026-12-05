@@ -76,6 +76,23 @@ func numberArg(input ExecutionInput, key string) (float64, error) {
 	return floatValue(value, key)
 }
 
+// expectedVersionArg 读取写动作的乐观锁版本：显式传入时必须是正整数，否则快速失败，
+// 绝不静默跳过防覆盖保险丝。
+func expectedVersionArg(input ExecutionInput) (float64, error) {
+	value, provided := argumentValue(input, "expectedVersion")
+	if !provided {
+		return 0, nil
+	}
+	version, err := floatValue(value, "expectedVersion")
+	if err != nil {
+		return 0, err
+	}
+	if version <= 0 || version != math.Trunc(version) {
+		return 0, coded(codeInvalidArgument, "argument \"expectedVersion\" must be a positive integer")
+	}
+	return version, nil
+}
+
 // stringListArg 读取字符串数组参数；接受字符串数组或逗号分隔字符串；缺省为空。
 func stringListArg(input ExecutionInput, key string) ([]string, error) {
 	value, ok := argumentValue(input, key)
@@ -222,6 +239,48 @@ func stringListValue(value any, key string) ([]string, error) {
 	default:
 		return nil, fmt.Errorf("argument %q must be a string array or comma-separated string", key)
 	}
+}
+
+// ParseSettingsKV 把 key=value 文本列表解析为设置对象：值 null 表示删除该设置项，
+// true / false 自动转为布尔，整数与小数自动转为数字，其余按原样字符串提交。
+// 每个条目支持逗号分隔的多组键值；空条目跳过，缺少等号的条目快速失败
+// （值本身含逗号时请改用 --settings / --settings-file 的 JSON 入口）。
+func ParseSettingsKV(entries []string) (map[string]any, error) {
+	out := map[string]any{}
+	for _, entry := range entries {
+		for _, part := range strings.Split(entry, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			eq := strings.IndexByte(part, '=')
+			if eq <= 0 {
+				return nil, coded(codeInvalidArgument, "argument \"settingsKv\" entry %q must be key=value", part)
+			}
+			key := strings.TrimSpace(part[:eq])
+			if key == "" {
+				return nil, coded(codeInvalidArgument, "argument \"settingsKv\" entry %q has an empty key", part)
+			}
+			out[key] = parseSettingsKVValue(strings.TrimSpace(part[eq+1:]))
+		}
+	}
+	return out, nil
+}
+
+// parseSettingsKVValue 按 JSON 标量口径解析键值文本：null / 布尔 / 数字自动转换，其余保持字符串。
+func parseSettingsKVValue(raw string) any {
+	switch raw {
+	case "null":
+		return nil
+	case "true":
+		return true
+	case "false":
+		return false
+	}
+	if number, err := strconv.ParseFloat(raw, 64); err == nil {
+		return number
+	}
+	return raw
 }
 
 // setString / setInt / setNumber / setStringList 按「有值才带」的原则装配请求参数，

@@ -33,6 +33,8 @@ func runNoteGroup(ctx context.Context, args []string, ioStreams IO) int {
 		return runNotePatchFace(ctx, rest, ioStreams)
 	case "update-meta":
 		return runNoteUpdateMeta(ctx, rest, ioStreams)
+	case "append":
+		return runNoteAppend(ctx, rest, ioStreams)
 	default:
 		return writeCLIError(ioStreams, "note", "", hasFlag(rest, "--json", ""), fmt.Errorf("unknown note subcommand %q", sub))
 	}
@@ -54,7 +56,7 @@ func runNoteSearch(ctx context.Context, args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, hypcore.ActionSearchNotes, "", hasFlag(args, "--json", ""), err)
 	}
 	if pf.flagBool("help") {
-		printNoteHelp(ioStreams.Stdout)
+		printNoteSearchHelp(ioStreams.Stdout)
 		return 0
 	}
 	arguments := map[string]any{}
@@ -108,20 +110,24 @@ func runNoteSearch(ctx context.Context, args []string, ioStreams IO) int {
 func runNoteRead(ctx context.Context, args []string, ioStreams IO) int {
 	specs := []flagSpec{
 		{name: "dir", kind: flagString},
+		{name: "note-id", kind: flagString},
 		{name: "offset", kind: flagString},
 		{name: "limit", kind: flagString},
+		{name: "raw", kind: flagBool},
 	}
 	pf, err := parseFlags(args, specs)
 	if err != nil {
 		return writeCLIError(ioStreams, hypcore.ActionReadNote, "", hasFlag(args, "--json", ""), err)
 	}
 	if pf.flagBool("help") {
-		printNoteHelp(ioStreams.Stdout)
+		printNoteReadHelp(ioStreams.Stdout)
 		return 0
 	}
 	arguments := map[string]any{}
 	if pf.has("dir") {
 		arguments["dir"] = pf.str("dir")
+	} else if pf.has("note-id") {
+		arguments["noteId"] = pf.str("note-id")
 	} else if len(pf.position) == 1 {
 		arguments["dir"] = pf.position[0]
 	} else if len(pf.position) > 1 {
@@ -141,11 +147,12 @@ func runNoteRead(ctx context.Context, args []string, ioStreams IO) int {
 		}
 		arguments["limit"] = v
 	}
-	return executeAction(ctx, ioStreams, hypcore.ActionReadNote, pf, arguments)
+	return executeReadAction(ctx, ioStreams, hypcore.ActionReadNote, pf, arguments)
 }
 
 func runNoteRelations(ctx context.Context, args []string, ioStreams IO) int {
 	specs := []flagSpec{
+		{name: "dir", kind: flagString},
 		{name: "note-id", kind: flagString},
 		{name: "radius", kind: flagString},
 		{name: "direction", kind: flagString},
@@ -158,12 +165,14 @@ func runNoteRelations(ctx context.Context, args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, hypcore.ActionNoteRelations, "", hasFlag(args, "--json", ""), err)
 	}
 	if pf.flagBool("help") {
-		printNoteHelp(ioStreams.Stdout)
+		printNoteRelationsHelp(ioStreams.Stdout)
 		return 0
 	}
 	arguments := map[string]any{}
 	if pf.has("note-id") {
 		arguments["noteId"] = pf.str("note-id")
+	} else if pf.has("dir") {
+		arguments["dir"] = pf.str("dir")
 	} else if len(pf.position) == 1 {
 		arguments["noteId"] = pf.position[0]
 	} else if len(pf.position) > 1 {
@@ -202,24 +211,35 @@ func runNoteRelations(ctx context.Context, args []string, ioStreams IO) int {
 func runNoteCreate(ctx context.Context, args []string, ioStreams IO) int {
 	specs := []flagSpec{
 		{name: "title", kind: flagString},
+		{name: "title-file", kind: flagString},
 		{name: "note-description", kind: flagString},
 		{name: "tags", kind: flagRepeatable},
 		{name: "face-kinds", kind: flagRepeatable},
+		{name: "faces", kind: flagString},
+		{name: "faces-file", kind: flagString},
+		{name: "face-kind", kind: flagString},
+		{name: "face-id", kind: flagString},
+		{name: "content", kind: flagString},
+		{name: "content-file", kind: flagString},
 	}
 	pf, err := parseFlags(args, specs)
 	if err != nil {
 		return writeCLIError(ioStreams, hypcore.ActionCreateNote, "", hasFlag(args, "--json", ""), err)
 	}
 	if pf.flagBool("help") {
-		printNoteHelp(ioStreams.Stdout)
+		printNoteCreateHelp(ioStreams.Stdout)
 		return 0
 	}
 	if len(pf.position) > 0 {
 		return writeCLIError(ioStreams, hypcore.ActionCreateNote, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("unexpected positional argument: %s", pf.position[0]))
 	}
 	arguments := map[string]any{}
-	if pf.has("title") {
-		arguments["title"] = pf.str("title")
+	title, err := textFlagOrFile(pf, "title", "title-file", ioStreams.Stdin)
+	if err != nil {
+		return writeCLIError(ioStreams, hypcore.ActionCreateNote, pf.str("repo"), pf.flagBool("json"), err)
+	}
+	if title != "" {
+		arguments["title"] = title
 	}
 	if pf.has("note-description") {
 		arguments["noteDescription"] = pf.str("note-description")
@@ -230,6 +250,13 @@ func runNoteCreate(ctx context.Context, args []string, ioStreams IO) int {
 	if pf.has("face-kinds") {
 		arguments["faceKinds"] = splitRepeatableList(pf.list("face-kinds"))
 	}
+	faces, err := collectFacesArg(pf, ioStreams.Stdin)
+	if err != nil {
+		return writeCLIError(ioStreams, hypcore.ActionCreateNote, pf.str("repo"), pf.flagBool("json"), err)
+	}
+	if len(faces) > 0 {
+		arguments["faces"] = faces
+	}
 	return executeAction(ctx, ioStreams, hypcore.ActionCreateNote, pf, arguments)
 }
 
@@ -238,6 +265,7 @@ func runNoteWrite(ctx context.Context, args []string, ioStreams IO) int {
 		{name: "dir", kind: flagString},
 		{name: "note-id", kind: flagString},
 		{name: "title", kind: flagString},
+		{name: "title-file", kind: flagString},
 		{name: "note-description", kind: flagString},
 		{name: "tags", kind: flagRepeatable},
 		{name: "face-kinds", kind: flagRepeatable},
@@ -254,7 +282,7 @@ func runNoteWrite(ctx context.Context, args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, hypcore.ActionWriteNote, "", hasFlag(args, "--json", ""), err)
 	}
 	if pf.flagBool("help") {
-		printNoteHelp(ioStreams.Stdout)
+		printNoteWriteHelp(ioStreams.Stdout)
 		return 0
 	}
 	if len(pf.position) > 0 {
@@ -267,8 +295,13 @@ func runNoteWrite(ctx context.Context, args []string, ioStreams IO) int {
 	if pf.has("note-id") {
 		arguments["noteId"] = pf.str("note-id")
 	}
-	if pf.has("title") {
-		arguments["title"] = pf.str("title")
+	// 标题可省略：省略时沿用原标题，不再需要传占位标题。
+	title, err := textFlagOrFile(pf, "title", "title-file", ioStreams.Stdin)
+	if err != nil {
+		return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"), err)
+	}
+	if title != "" {
+		arguments["title"] = title
 	}
 	if pf.has("note-description") {
 		arguments["noteDescription"] = pf.str("note-description")
@@ -286,50 +319,17 @@ func runNoteWrite(ctx context.Context, args []string, ioStreams IO) int {
 		}
 		arguments["expectedVersion"] = v
 	}
-
-	// 支持三种面内容提供方式：--faces JSON、--faces-file 路径/-，或单面快捷方式 --face-kind + --content/--content-file。
-	hasBulk := pf.has("faces") || pf.has("faces-file")
-	hasSingle := pf.has("face-kind") || pf.has("face-id") || pf.has("content") || pf.has("content-file")
-	if pf.has("faces") && pf.has("faces-file") {
-		return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("cannot specify both --faces and --faces-file"))
+	faces, err := collectFacesArg(pf, ioStreams.Stdin)
+	if err != nil {
+		return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"), err)
 	}
-	if hasBulk && hasSingle {
-		return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("cannot mix --faces/--faces-file with single-face flags (--face-kind/--face-id/--content/--content-file)"))
-	}
-	if hasBulk {
-		raw := pf.str("faces")
-		if pf.has("faces-file") {
-			raw, err = readTextFromFileOrStdin(pf.str("faces-file"), ioStreams.Stdin)
-			if err != nil {
-				return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"), err)
-			}
-		}
-		faces, err := decodeJSONArray(raw, "--faces")
-		if err != nil {
-			return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"), err)
-		}
+	if len(faces) > 0 {
 		arguments["faces"] = faces
-	} else if hasSingle {
-		if pf.has("content") && pf.has("content-file") {
-			return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("cannot specify both --content and --content-file"))
+	}
+	if _, hasDir := arguments["dir"]; !hasDir {
+		if _, hasNoteID := arguments["noteId"]; !hasNoteID {
+			return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("either --dir or --note-id is required"))
 		}
-		entry := map[string]any{}
-		if pf.has("face-kind") {
-			entry["kind"] = pf.str("face-kind")
-		}
-		if pf.has("face-id") {
-			entry["faceId"] = pf.str("face-id")
-		}
-		if pf.has("content") {
-			entry["content"] = pf.str("content")
-		} else if pf.has("content-file") {
-			text, err := readTextFromFileOrStdin(pf.str("content-file"), ioStreams.Stdin)
-			if err != nil {
-				return writeCLIError(ioStreams, hypcore.ActionWriteNote, pf.str("repo"), pf.flagBool("json"), err)
-			}
-			entry["content"] = text
-		}
-		arguments["faces"] = []any{entry}
 	}
 	return executeAction(ctx, ioStreams, hypcore.ActionWriteNote, pf, arguments)
 }
@@ -337,6 +337,7 @@ func runNoteWrite(ctx context.Context, args []string, ioStreams IO) int {
 func runNotePatchFace(ctx context.Context, args []string, ioStreams IO) int {
 	specs := []flagSpec{
 		{name: "dir", kind: flagString},
+		{name: "note-id", kind: flagString},
 		{name: "face-id", kind: flagString},
 		{name: "old", kind: flagString},
 		{name: "old-file", kind: flagString},
@@ -350,7 +351,7 @@ func runNotePatchFace(ctx context.Context, args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, hypcore.ActionPatchFace, "", hasFlag(args, "--json", ""), err)
 	}
 	if pf.flagBool("help") {
-		printNoteHelp(ioStreams.Stdout)
+		printNotePatchFaceHelp(ioStreams.Stdout)
 		return 0
 	}
 	if len(pf.position) > 0 {
@@ -365,6 +366,9 @@ func runNotePatchFace(ctx context.Context, args []string, ioStreams IO) int {
 	arguments := map[string]any{}
 	if pf.has("dir") {
 		arguments["dir"] = pf.str("dir")
+	}
+	if pf.has("note-id") {
+		arguments["noteId"] = pf.str("note-id")
 	}
 	if pf.has("face-id") {
 		arguments["faceId"] = pf.str("face-id")
@@ -403,7 +407,9 @@ func runNotePatchFace(ctx context.Context, args []string, ioStreams IO) int {
 func runNoteUpdateMeta(ctx context.Context, args []string, ioStreams IO) int {
 	specs := []flagSpec{
 		{name: "dir", kind: flagString},
+		{name: "note-id", kind: flagString},
 		{name: "title", kind: flagString},
+		{name: "title-file", kind: flagString},
 		{name: "note-description", kind: flagString},
 		{name: "tags", kind: flagRepeatable},
 		{name: "expected-version", kind: flagString},
@@ -413,18 +419,28 @@ func runNoteUpdateMeta(ctx context.Context, args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, hypcore.ActionUpdateNoteMetadata, "", hasFlag(args, "--json", ""), err)
 	}
 	if pf.flagBool("help") {
-		printNoteHelp(ioStreams.Stdout)
+		printNoteUpdateMetaHelp(ioStreams.Stdout)
 		return 0
 	}
 	if len(pf.position) > 0 {
 		return writeCLIError(ioStreams, hypcore.ActionUpdateNoteMetadata, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("unexpected positional argument: %s", pf.position[0]))
 	}
+	if pf.has("title") && pf.has("title-file") {
+		return writeCLIError(ioStreams, hypcore.ActionUpdateNoteMetadata, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("cannot specify both --title and --title-file"))
+	}
 	arguments := map[string]any{}
 	if pf.has("dir") {
 		arguments["dir"] = pf.str("dir")
 	}
-	if pf.has("title") {
-		arguments["title"] = pf.str("title")
+	if pf.has("note-id") {
+		arguments["noteId"] = pf.str("note-id")
+	}
+	title, err := textFlagOrFile(pf, "title", "title-file", ioStreams.Stdin)
+	if err != nil {
+		return writeCLIError(ioStreams, hypcore.ActionUpdateNoteMetadata, pf.str("repo"), pf.flagBool("json"), err)
+	}
+	if pf.has("title") || pf.has("title-file") {
+		arguments["title"] = title
 	}
 	if pf.has("note-description") {
 		arguments["noteDescription"] = pf.str("note-description")
@@ -442,23 +458,387 @@ func runNoteUpdateMeta(ctx context.Context, args []string, ioStreams IO) int {
 	return executeAction(ctx, ioStreams, hypcore.ActionUpdateNoteMetadata, pf, arguments)
 }
 
+func runNoteAppend(ctx context.Context, args []string, ioStreams IO) int {
+	specs := []flagSpec{
+		{name: "dir", kind: flagString},
+		{name: "note-id", kind: flagString},
+		{name: "face-id", kind: flagString},
+		{name: "content", kind: flagString},
+		{name: "content-file", kind: flagString},
+		{name: "expected-version", kind: flagString},
+	}
+	pf, err := parseFlags(args, specs)
+	if err != nil {
+		return writeCLIError(ioStreams, hypcore.ActionAppendNote, "", hasFlag(args, "--json", ""), err)
+	}
+	if pf.flagBool("help") {
+		printNoteAppendHelp(ioStreams.Stdout)
+		return 0
+	}
+	if len(pf.position) > 0 {
+		return writeCLIError(ioStreams, hypcore.ActionAppendNote, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("unexpected positional argument: %s", pf.position[0]))
+	}
+	if pf.has("content") && pf.has("content-file") {
+		return writeCLIError(ioStreams, hypcore.ActionAppendNote, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("cannot specify both --content and --content-file"))
+	}
+	if !pf.has("content") && !pf.has("content-file") {
+		return writeCLIError(ioStreams, hypcore.ActionAppendNote, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("either --content or --content-file is required"))
+	}
+	arguments := map[string]any{}
+	if pf.has("dir") {
+		arguments["dir"] = pf.str("dir")
+	}
+	if pf.has("note-id") {
+		arguments["noteId"] = pf.str("note-id")
+	}
+	if pf.has("face-id") {
+		arguments["faceId"] = pf.str("face-id")
+	}
+	if pf.has("content") {
+		arguments["content"] = pf.str("content")
+	} else {
+		text, err := readTextFromFileOrStdin(pf.str("content-file"), ioStreams.Stdin)
+		if err != nil {
+			return writeCLIError(ioStreams, hypcore.ActionAppendNote, pf.str("repo"), pf.flagBool("json"), err)
+		}
+		arguments["content"] = text
+	}
+	if pf.has("expected-version") {
+		v, err := pf.floatVal("expected-version")
+		if err != nil {
+			return writeCLIError(ioStreams, hypcore.ActionAppendNote, pf.str("repo"), pf.flagBool("json"), err)
+		}
+		arguments["expectedVersion"] = v
+	}
+	return executeAction(ctx, ioStreams, hypcore.ActionAppendNote, pf, arguments)
+}
+
+// executeReadAction 执行读动作；--raw 且非 --json 时只输出 metadata.data.rawContent（纯净正文行），
+// 便于直接管道拼接。失败或非 raw 模式沿用统一的文本 / JSON 输出。
+func executeReadAction(ctx context.Context, ioStreams IO, action string, pf *parsedFlags, arguments map[string]any) int {
+	input, err := buildCoreInput(action, pf, arguments)
+	if err != nil {
+		return writeCLIError(ioStreams, action, pf.str("repo"), pf.flagBool("json"), err)
+	}
+	output := hypcore.Execute(ctx, input)
+	if pf.flagBool("raw") && !pf.flagBool("json") && output.Status == hypcore.StatusSuccess {
+		if raw := rawContentOf(output); raw != "" {
+			fmt.Fprintln(ioStreams.Stdout, raw)
+		}
+		return 0
+	}
+	return writeCoreOutput(ioStreams, output, pf.flagBool("json"))
+}
+
+// rawContentOf 从读动作的 metadata.data 中取出纯净正文行；缺失时回落到空串。
+func rawContentOf(output hypcore.ExecutionOutput) string {
+	data, ok := output.Metadata["data"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	raw, _ := data["rawContent"].(string)
+	return raw
+}
+
+// textFlagOrFile 读取字符串标志，支持 --xxx-file 从文件（或 "-" 从 stdin）读入并修剪两端空白。
+func textFlagOrFile(pf *parsedFlags, name string, fileName string, stdin io.Reader) (string, error) {
+	if pf.has(name) && pf.has(fileName) {
+		return "", fmt.Errorf("cannot specify both --%s and --%s", name, fileName)
+	}
+	if pf.has(fileName) {
+		text, err := readTextFromFileOrStdin(pf.str(fileName), stdin)
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(text), nil
+	}
+	return pf.str(name), nil
+}
+
+// collectFacesArg 汇总面内容参数：--faces JSON / --faces-file，或单面快捷方式
+// --face-kind + --face-id + --content / --content-file；两种方式互斥。
+func collectFacesArg(pf *parsedFlags, stdin io.Reader) ([]any, error) {
+	hasBulk := pf.has("faces") || pf.has("faces-file")
+	hasSingle := pf.has("face-kind") || pf.has("face-id") || pf.has("content") || pf.has("content-file")
+	if pf.has("faces") && pf.has("faces-file") {
+		return nil, fmt.Errorf("cannot specify both --faces and --faces-file")
+	}
+	if hasBulk && hasSingle {
+		return nil, fmt.Errorf("cannot mix --faces/--faces-file with single-face flags (--face-kind/--face-id/--content/--content-file)")
+	}
+	if hasBulk {
+		raw := pf.str("faces")
+		if pf.has("faces-file") {
+			text, err := readTextFromFileOrStdin(pf.str("faces-file"), stdin)
+			if err != nil {
+				return nil, err
+			}
+			raw = text
+		}
+		label := "--faces"
+		if pf.has("faces-file") {
+			label = "--faces-file"
+		}
+		return decodeJSONArray(raw, label)
+	}
+	if !hasSingle {
+		return nil, nil
+	}
+	if pf.has("content") && pf.has("content-file") {
+		return nil, fmt.Errorf("cannot specify both --content and --content-file")
+	}
+	entry := map[string]any{}
+	if pf.has("face-kind") {
+		entry["kind"] = pf.str("face-kind")
+	}
+	if pf.has("face-id") {
+		entry["faceId"] = pf.str("face-id")
+	}
+	if pf.has("content") {
+		entry["content"] = pf.str("content")
+	} else if pf.has("content-file") {
+		text, err := readTextFromFileOrStdin(pf.str("content-file"), stdin)
+		if err != nil {
+			return nil, err
+		}
+		entry["content"] = text
+	}
+	return []any{entry}, nil
+}
+
 func printNoteHelp(w io.Writer) {
 	fmt.Fprint(w, `hyp note - 笔记读写与引用关系
 
+子命令:
+  search       搜索笔记（也可不传关键词，按更新时间倒序列出）
+  read         读取笔记正文（按行续读；支持 --raw 纯净正文）
+  relations    查看引用 / 被引用关系（可按 nodes / edges 分段翻页）
+  create       新建笔记（可一步写入正文）
+  write        整篇写入面内容与元数据（标题可省略，沿用原标题）
+  patch-face   精确改字（替换面内一段文本）
+  update-meta  修改笔记元数据（标题 / 简介 / 标签）
+  append       在指定面末尾追加内容（自动补换行）
+
+每个子命令都有专属帮助:
+  hyp note <子命令> --help
+`)
+}
+
+func printNoteSearchHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp note search - 搜索笔记
+
 用法:
-  hyp note search [-q/--query Q] [--fields f1,f2] [--face-kinds k1,k2] [--folder-id ID]
-                  [--updated-from-ms MS] [--updated-to-ms MS] [--limit N] [--offset N]
-  hyp note read --dir <DIR> [--offset N] [--limit N]
-  hyp note relations --note-id <ID> [--radius N] [--direction both|outgoing|incoming]
-                     [--section nodes|edges] [--limit N] [--offset N]
-  hyp note create [--title T] [--note-description D] [--tags t1,t2] [--face-kinds k1,k2]
-  hyp note write --dir <DIR> --note-id <ID> --title <T> [--note-description D] [--tags t1,t2]
-                 [--face-kinds k1,k2] [--faces JSON | --faces-file PATH]
-                 [--face-kind K --face-id ID (--content TEXT | --content-file PATH)]
-                 [--expected-version V]
-  hyp note patch-face --dir <DIR> --face-id <ID> (--old TEXT | --old-file PATH)
-                      (--new TEXT | --new-file PATH) [--replace-all] [--expected-version V]
-  hyp note update-meta --dir <DIR> [--title T] [--note-description D] [--tags t1,t2]
-                       [--expected-version V]
+  hyp note search [关键词] [--query/-q 关键词] [选项]
+
+参数:
+  --query, -q <TEXT>         关键词；也可作为唯一位置参数传入。省略时按更新时间倒序列出全部笔记
+  --fields <f1,f2>           匹配维度，可重复或逗号分隔；可选 title/description/tags/content；缺省匹配全部维度
+  --face-kinds <k1,k2>       限定 content 匹配的面类型，可重复或逗号分隔；缺省为全部可搜面
+  --folder-id <ID>           只在指定收藏夹（含嵌套子收藏夹）的笔记中搜索
+  --updated-from-ms <MS>     更新时间下限（毫秒时间戳，含）
+  --updated-to-ms <MS>       更新时间上限（毫秒时间戳，含）
+  --limit <N>                本次返回条数，必须为正整数；缺省由服务端取默认上限
+  --offset <N>               在排序结果中的起始位置，必须 >= 0；缺省 0
+                             单位：条。配合 nextOffset 续读下一页
+
+示例:
+  hyp note search -q 标题 --fields title,content --limit 20
+  hyp note search --face-kinds markdown --offset 20 --limit 20
+  hyp note search --json
+
+输出:
+  正文列出命中笔记；[hyp] 信息条含 count/total/nextOffset。
+  --json 时 metadata.data 内含 {items, kinds, total, limit, offset, nextOffset}，可直接程序化消费。
+`)
+}
+
+func printNoteReadHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp note read - 读取笔记正文（按行续读）
+
+用法:
+  hyp note read (--dir <DIR> | --note-id <ID>) [--offset N] [--limit N] [--raw]
+
+寻址:
+  --dir <DIR>        笔记目录；也可作为唯一位置参数传入
+  --note-id <ID>     笔记 id；未提供 --dir 时经搜索索引精确解析出目录（找不到报 NOTE_NOT_FOUND）
+  --dir 与 --note-id 至少提供一个；同时提供时以 --dir 为准
+
+参数:
+  --offset <N>       起始行号，1 基，跨面连续；缺省 1。单位：行
+  --limit <N>        本次最多返回的行数，正整数；缺省不限。单位：行
+  --raw              纯文本模式只输出纯净正文行（不含笔记 / 面装饰标题行），便于直接管道拼接；
+                     与 --json 同时使用时仍输出结构化 JSON
+
+输出:
+  正文含笔记头部与各面段落（空面显式渲染「（空）」）；[hyp] 信息条含 faces/lines/totalLines/nextOffset。
+  metadata 始终包含 totalLines 与结构化 faces 清单：
+    [{faceId, kind, title, empty, settings, startLine, endLine}]
+  本次返回全是空白行时 metadata.blankOnly=true；offset 超出范围时正文明确写出总行数。
+  metadata.data 含纯净正文 rawContent 与完整结构化对象。
+  成功响应中的 nextOffset 严格大于 offset；预算连头部都装不下时报 OUTPUT_BUDGET_TOO_SMALL（附建议最小预算）。
+
+示例:
+  hyp note read --dir Notes/2026-12/n1 --offset 1 --limit 100
+  hyp note read --note-id n1 --raw | wc -l
+  hyp note read --dir Notes/2026-12/n1 --json
+`)
+}
+
+func printNoteRelationsHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp note relations - 查看引用 / 被引用关系
+
+用法:
+  hyp note relations (--note-id <ID> | --dir <DIR>) [选项]
+
+寻址:
+  --note-id <ID>     关注笔记 id；也可作为唯一位置参数传入
+  --dir <DIR>        笔记目录；未提供 --note-id 时读取笔记清单解析出 noteId
+
+参数:
+  --radius <N>       关系半径（跳数），正整数；缺省 1
+  --direction <D>    outgoing / incoming / both；缺省 both
+  --section <S>      只取节点表（nodes）或边表（edges）；缺省返回整体
+  --limit <N>        分段模式下本次返回条数，正整数；单位：条；必须配合 --section
+  --offset <N>       分段模式下起始序号，1 基，正整数；单位：条；必须配合 --section
+
+输出:
+  正文含节点表与边表；分段模式 [hyp] 信息条含 section/count/nextOffset。
+  --json 时 metadata.data 含 {noteId, radius, direction, nodes, edges}（分段模式另含 section/offset/count/nextOffset）。
+`)
+}
+
+func printNoteCreateHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp note create - 新建笔记（可一步写入正文）
+
+用法:
+  hyp note create [--title <T> | --title-file <PATH|->] [选项]
+                  [--faces <JSON> | --faces-file <PATH|->]
+                  [--face-kind <K> --face-id <ID> (--content <TEXT> | --content-file <PATH|->)]
+
+参数:
+  --title <T>              笔记标题；省略且无面时后端会拒绝（无面笔记至少需要标题）
+  --title-file <PATH|->    从文件读取标题（"-" 从 stdin），自动修剪两端空白；适合含 & | < > ^ 等特殊字符的标题
+  --note-description <D>   笔记简介
+  --tags <t1,t2>           标签，可重复或逗号分隔
+  --face-kinds <k1,k2>     面类型清单，可重复或逗号分隔（每种面类型最多一个面）
+  --faces <JSON>           面内容数组，条目形如 {"faceId":"text","kind":"markdown","content":"..."}；
+                           提供后创建成功会立即写入正文，一步完成
+  --faces-file <PATH|->    从文件读取 --faces JSON（"-" 从 stdin）
+  --face-kind <K>          单面快捷方式：面类型（与 --content 搭配）
+  --face-id <ID>           单面快捷方式：面标识（缺省用该类型的默认面）
+  --content <TEXT>         单面正文内容
+  --content-file <PATH|->  从文件读取单面正文（"-" 从 stdin）
+
+说明:
+  --faces/--faces-file 与单面快捷方式互斥；--title 与 --title-file 互斥。
+  创建成功后若提供了正文，会立即调用 saveFaces 写入；写入失败会如实报告「笔记已创建、正文未写入」。
+
+示例:
+  hyp note create --title 新笔记 --tags 甲,乙 --face-kinds markdown --content "第一行"
+  hyp note create --title-file title.txt --faces-file faces.json
+`)
+}
+
+func printNoteWriteHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp note write - 整篇写入面内容与元数据
+
+用法:
+  hyp note write (--dir <DIR> | --note-id <ID>) [--title <T> | --title-file <PATH|->] [选项]
+
+寻址:
+  --dir <DIR>        笔记目录；--note-id <ID> 可在未提供 dir 时经搜索索引精确解析目录
+                     两者至少提供一个；同时提供时以 --dir 为准
+
+参数:
+  --title <T>              新标题；省略时沿用笔记原标题（不会再因占位标题静默改名）
+  --title-file <PATH|->    从文件读取标题（"-" 从 stdin），适合含 & | < > ^ 等特殊字符
+  --note-description <D>   简介（提供即覆盖，空串表示清空）
+  --tags <t1,t2>           标签（提供即覆盖）
+  --face-kinds <k1,k2>     面类型清单（每种面类型最多一个面）
+  --faces <JSON>           面内容数组（条目字段仅 faceId / kind / content）
+  --faces-file <PATH|->    从文件读取 --faces JSON
+  --face-kind <K>          单面快捷方式：面类型
+  --face-id <ID>           单面快捷方式：面标识（缺省用该类型的默认面）
+  --content <TEXT>         单面正文内容
+  --content-file <PATH|->  从文件读取单面正文（"-" 从 stdin）
+  --expected-version <V>   乐观锁版本（正整数）；与当前版本不一致时拒绝写入
+
+说明:
+  本动作只更新已有笔记，目录不存在时快速失败（新建请用 create）。
+  省略 title 时沿用原标题；省略 noteId 时沿用清单中的笔记 id。输出会标明标题是否变更。
+  未提交的面保持不变。
+
+示例:
+  hyp note write --dir Notes/2026-12/n1 --face-kind markdown --face-id text --content-file body.md
+  hyp note write --note-id n1 --title-file title.txt --expected-version 1700
+`)
+}
+
+func printNotePatchFaceHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp note patch-face - 精确改字（替换面内一段文本）
+
+用法:
+  hyp note patch-face (--dir <DIR> | --note-id <ID>) --face-id <ID> [选项]
+
+参数:
+  --dir <DIR>               笔记目录；--note-id <ID> 可替代，经搜索索引解析目录
+  --face-id <ID>            目标面标识（必填）
+  --old <TEXT>              待替换的旧文本（必填；保留原文空白）
+  --old-file <PATH|->       从文件读取旧文本（"-" 从 stdin）；与 --old 互斥
+  --new <TEXT>              替换后的新文本；传空串表示删除旧文本（与 --new-file 互斥）
+  --new-file <PATH|->       从文件读取新文本（"-" 从 stdin）
+  --replace-all             替换全部匹配；缺省要求唯一匹配
+  --expected-version <V>    乐观锁版本（正整数）
+
+示例:
+  hyp note patch-face --dir Notes/2026-12/n1 --face-id text --old "旧" --new "新"
+  hyp note patch-face --note-id n1 --face-id text --old "" --new-file - < patch.txt
+`)
+}
+
+func printNoteUpdateMetaHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp note update-meta - 修改笔记元数据
+
+用法:
+  hyp note update-meta (--dir <DIR> | --note-id <ID>)
+                       [--title <T> | --title-file <PATH|->]
+                       [--note-description <D>] [--tags <t1,t2>] [--expected-version <V>]
+
+参数:
+  --dir <DIR>               笔记目录；--note-id <ID> 可替代，经搜索索引解析目录
+  --title <T>               新标题；--title-file <PATH|-> 从文件读取，适合含特殊字符的标题
+  --note-description <D>    新简介；传空串表示清空
+  --tags <t1,t2>            新标签清单；传空串表示清空
+  --expected-version <V>    乐观锁版本（正整数）
+
+说明:
+  title / note-description / tags 至少提供一个；只改提交的字段，其余保持原值。
+
+示例:
+  hyp note update-meta --dir Notes/2026-12/n1 --title-file title.txt --tags 甲,乙
+`)
+}
+
+func printNoteAppendHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp note append - 在面末尾追加内容
+
+用法:
+  hyp note append (--dir <DIR> | --note-id <ID>) [--face-id <ID>]
+                  (--content <TEXT> | --content-file <PATH|->) [--expected-version <V>]
+
+参数:
+  --dir <DIR>               笔记目录；--note-id <ID> 可替代，经搜索索引解析目录
+  --face-id <ID>            目标面标识；缺省 text
+  --content <TEXT>          追加内容（不会自动补换行，工具会在原内容与追加内容之间补一个换行）
+  --content-file <PATH|->   从文件读取追加内容（"-" 从 stdin）；与 --content 互斥
+  --expected-version <V>    乐观锁版本（正整数）
+
+说明:
+  工具先读取该面当前内容，在末尾补换行后自动拼接写回，无需整篇覆写。
+  面不存在时报 FACE_NOT_FOUND 并列出该笔记的全部面。
+
+示例:
+  hyp note append --dir Notes/2026-12/n1 --content "补充一段"
+  hyp note append --note-id n1 --face-id text --content-file - < more.md
 `)
 }
