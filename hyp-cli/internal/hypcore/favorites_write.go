@@ -25,7 +25,7 @@ func runCreateFavoriteFolder(ctx context.Context, input ExecutionInput) Executio
 	if err != nil {
 		return s.fail("parse create_favorite_folder request", err, nil)
 	}
-	expectedVersion, err := numberArg(input, "expectedVersion")
+	expectedVersion, err := favoriteExpectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse create_favorite_folder request", err, nil)
 	}
@@ -79,7 +79,7 @@ func runUpdateFavoriteFolder(ctx context.Context, input ExecutionInput) Executio
 	if len(patch) == 0 {
 		return s.fail("parse update_favorite_folder request", fmt.Errorf("at least one of title, folderDescription is required"), nil)
 	}
-	expectedVersion, err := numberArg(input, "expectedVersion")
+	expectedVersion, err := favoriteExpectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse update_favorite_folder request", err, nil)
 	}
@@ -122,7 +122,7 @@ func runAddFavoriteItem(ctx context.Context, input ExecutionInput) ExecutionOutp
 	if err != nil {
 		return s.fail("parse add_favorite_item request", err, nil)
 	}
-	expectedVersion, err := numberArg(input, "expectedVersion")
+	expectedVersion, err := favoriteExpectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse add_favorite_item request", err, nil)
 	}
@@ -144,6 +144,9 @@ func runAddFavoriteItem(ctx context.Context, input ExecutionInput) ExecutionOutp
 		numberFact("version", result.Version),
 	}
 	metadata := map[string]any{"folderId": result.FolderID, "kind": kind, "targetId": targetID, "version": int64(result.Version)}
+	if result.RefID != "" {
+		metadata["refId"] = result.RefID
+	}
 	return s.succeed(ActionAddFavoriteItem, renderFavoriteItemWrite("放入收藏夹", result, kind, targetID), facts, metadata)
 }
 
@@ -165,7 +168,7 @@ func runRemoveFavoriteItem(ctx context.Context, input ExecutionInput) ExecutionO
 	if err != nil {
 		return s.fail("parse remove_favorite_item request", err, nil)
 	}
-	expectedVersion, err := numberArg(input, "expectedVersion")
+	expectedVersion, err := favoriteExpectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse remove_favorite_item request", err, nil)
 	}
@@ -212,7 +215,7 @@ func runMoveFavoriteItem(ctx context.Context, input ExecutionInput) ExecutionOut
 	if err != nil {
 		return s.fail("parse move_favorite_item request", err, nil)
 	}
-	expectedVersion, err := numberArg(input, "expectedVersion")
+	expectedVersion, err := favoriteExpectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse move_favorite_item request", err, nil)
 	}
@@ -235,7 +238,23 @@ func runMoveFavoriteItem(ctx context.Context, input ExecutionInput) ExecutionOut
 		numberFact("version", result.Version),
 	}
 	metadata := map[string]any{"fromFolderId": result.FromFolderID, "toFolderId": result.ToFolderID, "kind": kind, "targetId": targetID, "version": int64(result.Version)}
+	if result.RefID != "" {
+		metadata["refId"] = result.RefID
+	}
 	return s.succeed(ActionMoveFavoriteItem, renderFavoriteMove(result, kind, targetID), facts, metadata)
+}
+
+// favoriteExpectedVersionArg 读取乐观锁版本：显式传入时必须为正整数；
+// 绝不因 setNumber 忽略 0 而让调用方误以为乐观锁生效。
+func favoriteExpectedVersionArg(input ExecutionInput) (float64, error) {
+	version, err := numberArg(input, "expectedVersion")
+	if err != nil {
+		return 0, err
+	}
+	if _, provided := argumentValue(input, "expectedVersion"); provided && version <= 0 {
+		return 0, coded(codeAssetsFavInvalidArgument, "argument \"expectedVersion\" must be a positive integer")
+	}
+	return version, nil
 }
 
 // favoriteItemKindArg 读取收藏条目类型：只接受 note / asset / folder。
@@ -278,13 +297,16 @@ func renderFavoriteWrite(heading string, result favoriteWriteResult) string {
 }
 
 // renderFavoriteItemWrite 渲染条目放入 / 移出结果。
+// refId 只是收藏记录自身的标识：remove / move 必须以「类型 + 目标标识」寻址，
+// 绝不能拿它当 target-id 使用，因此在这里显式标注。
 func renderFavoriteItemWrite(heading string, result favoriteWriteResult, kind string, targetID string) string {
 	var builder strings.Builder
 	builder.WriteString("## " + heading + "\n\n")
 	fmt.Fprintf(&builder, "- 收藏夹：%s\n", result.FolderID)
 	fmt.Fprintf(&builder, "- 条目：%s %s\n", kind, targetID)
 	if result.RefID != "" {
-		fmt.Fprintf(&builder, "- 条目 id：%s\n", result.RefID)
+		fmt.Fprintf(&builder, "- 收藏记录 id（refId，仅展示）：%s\n", result.RefID)
+		fmt.Fprintf(&builder, "  （remove / move 请用 --kind %s --target-id %s，不要使用 refId）\n", kind, targetID)
 	}
 	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(result.Version)))
 	return builder.String()
@@ -297,6 +319,9 @@ func renderFavoriteMove(result favoriteWriteResult, kind string, targetID string
 	fmt.Fprintf(&builder, "- 来源收藏夹：%s\n", result.FromFolderID)
 	fmt.Fprintf(&builder, "- 目标收藏夹：%s\n", result.ToFolderID)
 	fmt.Fprintf(&builder, "- 条目：%s %s\n", kind, targetID)
+	if result.RefID != "" {
+		fmt.Fprintf(&builder, "- 收藏记录 id（refId，仅展示）：%s\n", result.RefID)
+	}
 	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(result.Version)))
 	return builder.String()
 }

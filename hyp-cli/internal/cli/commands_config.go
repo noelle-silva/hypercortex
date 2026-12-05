@@ -36,7 +36,7 @@ func runConfigPath(args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, "config_path", "", hasFlag(args, "--json", ""), err)
 	}
 	if pf.flagBool("help") {
-		printConfigHelp(ioStreams.Stdout)
+		printConfigPathHelp(ioStreams.Stdout)
 		return 0
 	}
 	if len(pf.position) > 0 {
@@ -67,7 +67,7 @@ func runConfigShow(args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, "config_show", "", hasFlag(args, "--json", ""), err)
 	}
 	if pf.flagBool("help") {
-		printConfigHelp(ioStreams.Stdout)
+		printConfigShowHelp(ioStreams.Stdout)
 		return 0
 	}
 	if len(pf.position) > 0 {
@@ -85,6 +85,7 @@ func runConfigShow(args []string, ioStreams IO) int {
 	if cfg.MaxOutputChars > 0 {
 		effectiveLimit = cfg.MaxOutputChars
 	}
+	completeness := cfg.CheckCompleteness()
 
 	var b strings.Builder
 	b.WriteString("## 便携配置\n\n")
@@ -108,6 +109,9 @@ func runConfigShow(args []string, ioStreams IO) int {
 			}
 			b.WriteString(line + "\n")
 		}
+		if !completeness.Complete {
+			b.WriteString(configIncompleteNotice(completeness) + "\n")
+		}
 	}
 	b.WriteString(fmt.Sprintf("[hyp] action=config_show repo=local exists=%t repos=%d", exists, len(cfg.Repos)))
 
@@ -124,15 +128,30 @@ func runConfigShow(args []string, ioStreams IO) int {
 		Status:  hypcore.StatusSuccess,
 		Content: b.String(),
 		Metadata: map[string]any{
-			"action":         "config_show",
-			"dataDir":        dataDir,
-			"configPath":     hypcore.ConfigPath(dataDir),
-			"exists":         exists,
-			"endpoint":       cfg.Endpoint,
-			"maxOutputChars": effectiveLimit,
-			"repos":          safeRepos,
+			"action":           "config_show",
+			"dataDir":          dataDir,
+			"configPath":       hypcore.ConfigPath(dataDir),
+			"exists":           exists,
+			"endpoint":         cfg.Endpoint,
+			"maxOutputChars":   effectiveLimit,
+			"repos":            safeRepos,
+			"configComplete":   completeness.Complete,
+			"configMissing":    completeness.Missing,
+			"endpointComplete": completeness.EndpointConfigured,
+			"repoComplete":     completeness.RepoConfigured,
 		},
 	}, pf.flagBool("json"))
+}
+
+// configIncompleteNotice 生成配置不完整的可行动提示：缺失项逐个给出修复命令。
+func configIncompleteNotice(state hypcore.ConfigCompleteness) string {
+	if state.Complete {
+		return ""
+	}
+	if !state.EndpointConfigured {
+		return "⚠ 尚未配置访问地址（endpoint），请运行 hyp config set --endpoint <地址> 后再使用远端命令"
+	}
+	return "⚠ 尚未注册任何仓库，请运行 hyp repo add --id <仓库id> --key <访问钥匙> 后再使用远端命令"
 }
 
 func runConfigSet(args []string, ioStreams IO) int {
@@ -145,7 +164,7 @@ func runConfigSet(args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, "config_set", "", hasFlag(args, "--json", ""), err)
 	}
 	if pf.flagBool("help") {
-		printConfigHelp(ioStreams.Stdout)
+		printConfigSetHelp(ioStreams.Stdout)
 		return 0
 	}
 	if len(pf.position) > 0 {
@@ -182,15 +201,23 @@ func runConfigSet(args []string, ioStreams IO) int {
 	if err := hypcore.SavePortableConfig(dataDir, cfg); err != nil {
 		return writeCLIError(ioStreams, "config_set", "", pf.flagBool("json"), err)
 	}
-	content := fmt.Sprintf("已更新配置：%s\n[hyp] action=config_set repo=local", hypcore.ConfigPath(dataDir))
+	completeness := cfg.CheckCompleteness()
+	var b strings.Builder
+	fmt.Fprintf(&b, "已更新配置：%s\n", hypcore.ConfigPath(dataDir))
+	if !completeness.Complete {
+		b.WriteString(configIncompleteNotice(completeness) + "\n")
+	}
+	b.WriteString("[hyp] action=config_set repo=local")
 	return writeCoreOutput(ioStreams, hypcore.ExecutionOutput{
 		Status:  hypcore.StatusSuccess,
-		Content: content,
+		Content: b.String(),
 		Metadata: map[string]any{
 			"action":         "config_set",
 			"configPath":     hypcore.ConfigPath(dataDir),
 			"endpoint":       cfg.Endpoint,
 			"maxOutputChars": cfg.MaxOutputChars,
+			"configComplete": completeness.Complete,
+			"configMissing":  completeness.Missing,
 		},
 	}, pf.flagBool("json"))
 }
@@ -211,7 +238,7 @@ func runRepoGroup(ctx context.Context, args []string, ioStreams IO) int {
 			return writeCLIError(ioStreams, hypcore.ActionListRepos, "", hasFlag(rest, "--json", ""), err)
 		}
 		if pf.flagBool("help") {
-			printRepoHelp(ioStreams.Stdout)
+			printRepoListHelp(ioStreams.Stdout)
 			return 0
 		}
 		if len(pf.position) > 0 {
@@ -238,7 +265,7 @@ func runRepoAdd(args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, "repo_add", "", hasFlag(args, "--json", ""), err)
 	}
 	if pf.flagBool("help") {
-		printRepoHelp(ioStreams.Stdout)
+		printRepoAddHelp(ioStreams.Stdout)
 		return 0
 	}
 	if len(pf.position) > 0 {
@@ -288,15 +315,23 @@ func runRepoAdd(args []string, ioStreams IO) int {
 	if updated {
 		verb = "已更新仓库"
 	}
-	content := fmt.Sprintf("%s：%s（已注册仓库数：%d）\n[hyp] action=repo_add repo=local id=%s count=%d", verb, id, len(cfg.Repos), id, len(cfg.Repos))
+	completeness := cfg.CheckCompleteness()
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s：%s（已注册仓库数：%d）\n", verb, id, len(cfg.Repos))
+	if !completeness.EndpointConfigured {
+		b.WriteString("⚠ 尚未配置访问地址（endpoint），请运行 hyp config set --endpoint <地址> 后再使用远端命令\n")
+	}
+	b.WriteString(fmt.Sprintf("[hyp] action=repo_add repo=local id=%s count=%d", id, len(cfg.Repos)))
 	return writeCoreOutput(ioStreams, hypcore.ExecutionOutput{
 		Status:  hypcore.StatusSuccess,
-		Content: content,
+		Content: b.String(),
 		Metadata: map[string]any{
-			"action":  "repo_add",
-			"id":      id,
-			"updated": updated,
-			"count":   len(cfg.Repos),
+			"action":         "repo_add",
+			"id":             id,
+			"updated":        updated,
+			"count":          len(cfg.Repos),
+			"configComplete": completeness.Complete,
+			"endpointSet":    completeness.EndpointConfigured,
 		},
 	}, pf.flagBool("json"))
 }
@@ -308,7 +343,7 @@ func runRepoRemove(args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, "repo_remove", "", hasFlag(args, "--json", ""), err)
 	}
 	if pf.flagBool("help") {
-		printRepoHelp(ioStreams.Stdout)
+		printRepoRemoveHelp(ioStreams.Stdout)
 		return 0
 	}
 	id := strings.TrimSpace(pf.str("id"))
@@ -347,14 +382,21 @@ func runRepoRemove(args []string, ioStreams IO) int {
 	if err := hypcore.SavePortableConfig(dataDir, cfg); err != nil {
 		return writeCLIError(ioStreams, "repo_remove", "", pf.flagBool("json"), err)
 	}
-	content := fmt.Sprintf("已移除仓库：%s（剩余仓库数：%d）\n[hyp] action=repo_remove repo=local id=%s count=%d", id, len(cfg.Repos), id, len(cfg.Repos))
+	completeness := cfg.CheckCompleteness()
+	var b strings.Builder
+	fmt.Fprintf(&b, "已移除仓库：%s（剩余仓库数：%d）\n", id, len(cfg.Repos))
+	if !completeness.Complete {
+		b.WriteString(configIncompleteNotice(completeness) + "\n")
+	}
+	b.WriteString(fmt.Sprintf("[hyp] action=repo_remove repo=local id=%s count=%d", id, len(cfg.Repos)))
 	return writeCoreOutput(ioStreams, hypcore.ExecutionOutput{
 		Status:  hypcore.StatusSuccess,
-		Content: content,
+		Content: b.String(),
 		Metadata: map[string]any{
-			"action": "repo_remove",
-			"id":     id,
-			"count":  len(cfg.Repos),
+			"action":         "repo_remove",
+			"id":             id,
+			"count":          len(cfg.Repos),
+			"configComplete": completeness.Complete,
 		},
 	}, pf.flagBool("json"))
 }
@@ -377,6 +419,78 @@ func printConfigHelp(w io.Writer) {
 说明:
   配置默认存储在可执行文件同级目录的 hyp-data/config.json，不写入系统全局目录。
   可通过全局选项 --data-dir 或环境变量 HYP_DATA_DIR 覆盖数据目录位置。
+
+子命令帮助:
+  hyp config path --help   数据目录与配置文件路径解析顺序
+  hyp config show --help   配置展示字段与完整度标记
+  hyp config set --help    endpoint / 输出上限的修改规则
+`)
+}
+
+func printConfigPathHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp config path - 输出数据目录与配置文件路径
+
+用法:
+  hyp config path [--data-dir <DIR>]
+
+选项:
+  --data-dir <DIR>  临时覆盖数据目录（全局选项）
+
+说明:
+  数据目录解析优先级：--data-dir 显式参数 > HYP_DATA_DIR 环境变量 > 可执行文件同级的 hyp-data/。
+
+输出:
+  正文列出数据目录、配置文件路径与是否已初始化；
+  --json 的 metadata 包含 dataDir / configPath / exists。
+
+示例:
+  hyp config path
+  hyp config path --data-dir D:\hyp-data
+`)
+}
+
+func printConfigShowHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp config show - 查看当前便携配置（永不输出访问钥匙原文）
+
+用法:
+  hyp config show [--data-dir <DIR>]
+
+选项:
+  --data-dir <DIR>  临时覆盖数据目录（全局选项）
+
+输出:
+  正文列出访问地址、最大输出字符数、已注册仓库（标注钥匙是否已配置）；
+  配置不完整时附带可行动的修复提示。
+  --json 的 metadata 包含：
+    endpoint、maxOutputChars、repos（每项含 id / description / hasKey）、
+    configComplete（是否同时具备 endpoint 且至少 1 条仓库）、configMissing（缺失项清单）
+
+示例:
+  hyp config show
+  hyp config show --json
+`)
+}
+
+func printConfigSetHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp config set - 修改访问地址与单次输出字符上限
+
+用法:
+  hyp config set [--endpoint <URL>] [--max-output-chars <N>] [--data-dir <DIR>]
+
+选项:
+  --endpoint <URL>          HyperCortex 外部访问地址；必须是纯 http/https 绝对地址
+                            （如 http://127.0.0.1:43210），不能携带路径、参数或片段
+  --max-output-chars <N>    单次正文输出字符上限；取值 1..50000
+  --data-dir <DIR>          临时覆盖数据目录（全局选项）
+
+说明:
+  --endpoint 与 --max-output-chars 至少要传一个。
+  保存后若配置仍不完整（缺少 endpoint 或没有任何仓库），正文会附带修复提示；
+  --json 的 metadata.configComplete 标明是否完整，metadata.configMissing 列出缺失项。
+
+示例:
+  hyp config set --endpoint http://127.0.0.1:43210
+  hyp config set --max-output-chars 20000
 `)
 }
 
@@ -390,5 +504,70 @@ func printRepoHelp(w io.Writer) {
 
 说明:
   本工具不设默认仓库；所有访问 HyperCortex 的读写命令均需显式传入 -r/--repo <ID>。
+
+子命令帮助:
+  hyp repo list --help     仓库清单字段
+  hyp repo add --help      注册 / 更新仓库条目
+  hyp repo remove --help   移除仓库条目
+`)
+}
+
+func printRepoListHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp repo list - 查看已注册仓库条目（纯本地，不访问 HyperCortex）
+
+用法:
+  hyp repo list [--data-dir <DIR>]
+
+选项:
+  --data-dir <DIR>  临时覆盖数据目录（全局选项）
+
+输出:
+  正文按注册顺序列出「仓库 id：描述」；钥匙永不进入输出。
+  --json 的 metadata.data 包含 {items, total}，每项含 id / description / hasKey。
+
+示例:
+  hyp repo list
+  hyp repo list --json
+`)
+}
+
+func printRepoAddHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp repo add - 注册或更新一个仓库条目
+
+用法:
+  hyp repo add --id <ID> --key <KEY> [--desc <DESC>] [--data-dir <DIR>]
+
+选项:
+  --id <ID>      必填，仓库 id（可含中文）；已存在同 id 时更新该条目
+  --key <KEY>    必填，该仓库的访问钥匙
+  --desc <DESC>  可选，仓库描述；更新已有条目时仅在显式传入时覆盖
+  --data-dir <DIR>  临时覆盖数据目录（全局选项）
+
+输出:
+  正文说明注册 / 更新结果与仓库总数；
+  若尚未配置 endpoint，会附带醒目警告，--json 的 metadata.configComplete 为 false。
+
+示例:
+  hyp repo add --id notes --key <访问钥匙> --desc 主力知识库
+`)
+}
+
+func printRepoRemoveHelp(w io.Writer) {
+	fmt.Fprint(w, `hyp repo remove - 移除一个仓库条目（别名：rm，只改本地配置）
+
+用法:
+  hyp repo remove --id <ID> [--data-dir <DIR>]
+  hyp repo remove <ID> [--data-dir <DIR>]
+
+选项:
+  --id <ID>         要移除的仓库 id；也可作为唯一位置参数传入
+  --data-dir <DIR>  临时覆盖数据目录（全局选项）
+
+说明:
+  移除后若配置不再完整（如已无任何仓库），正文附带修复提示，
+  --json 的 metadata.configComplete 标明完整度。
+
+示例:
+  hyp repo remove --id work
 `)
 }
