@@ -25,7 +25,7 @@ func runCreateFavoriteFolder(ctx context.Context, input ExecutionInput) Executio
 	if err != nil {
 		return s.fail("parse create_favorite_folder request", err, nil)
 	}
-	expectedVersion, err := expectedVersionArg(input)
+	expectedVersion, err := favoriteExpectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse create_favorite_folder request", err, nil)
 	}
@@ -79,7 +79,7 @@ func runUpdateFavoriteFolder(ctx context.Context, input ExecutionInput) Executio
 	if len(patch) == 0 {
 		return s.fail("parse update_favorite_folder request", fmt.Errorf("at least one of title, folderDescription is required"), nil)
 	}
-	expectedVersion, err := expectedVersionArg(input)
+	expectedVersion, err := favoriteExpectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse update_favorite_folder request", err, nil)
 	}
@@ -122,7 +122,7 @@ func runAddFavoriteItem(ctx context.Context, input ExecutionInput) ExecutionOutp
 	if err != nil {
 		return s.fail("parse add_favorite_item request", err, nil)
 	}
-	expectedVersion, err := expectedVersionArg(input)
+	expectedVersion, err := favoriteExpectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse add_favorite_item request", err, nil)
 	}
@@ -168,7 +168,7 @@ func runRemoveFavoriteItem(ctx context.Context, input ExecutionInput) ExecutionO
 	if err != nil {
 		return s.fail("parse remove_favorite_item request", err, nil)
 	}
-	expectedVersion, err := expectedVersionArg(input)
+	expectedVersion, err := favoriteExpectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse remove_favorite_item request", err, nil)
 	}
@@ -215,7 +215,7 @@ func runMoveFavoriteItem(ctx context.Context, input ExecutionInput) ExecutionOut
 	if err != nil {
 		return s.fail("parse move_favorite_item request", err, nil)
 	}
-	expectedVersion, err := expectedVersionArg(input)
+	expectedVersion, err := favoriteExpectedVersionArg(input)
 	if err != nil {
 		return s.fail("parse move_favorite_item request", err, nil)
 	}
@@ -244,15 +244,15 @@ func runMoveFavoriteItem(ctx context.Context, input ExecutionInput) ExecutionOut
 	return s.succeed(ActionMoveFavoriteItem, renderFavoriteMove(result, kind, targetID), facts, metadata)
 }
 
-// expectedVersionArg 读取乐观锁版本：显式传入时必须为正整数；
+// favoriteExpectedVersionArg 读取乐观锁版本：显式传入时必须为正整数；
 // 绝不因 setNumber 忽略 0 而让调用方误以为乐观锁生效。
-func expectedVersionArg(input ExecutionInput) (float64, error) {
+func favoriteExpectedVersionArg(input ExecutionInput) (float64, error) {
 	version, err := numberArg(input, "expectedVersion")
 	if err != nil {
 		return 0, err
 	}
 	if _, provided := argumentValue(input, "expectedVersion"); provided && version <= 0 {
-		return 0, coded(codeInvalidArgument, "argument \"expectedVersion\" must be a positive integer")
+		return 0, coded(codeAssetsFavInvalidArgument, "argument \"expectedVersion\" must be a positive integer")
 	}
 	return version, nil
 }

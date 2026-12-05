@@ -145,7 +145,7 @@ func runUpdateAssetMetadata(ctx context.Context, input ExecutionInput) Execution
 	_, hasRemark := argumentValue(input, "remark")
 	_, hasTags := argumentValue(input, "tags")
 	if !hasDisplayName && !hasRemark && !hasTags {
-		return s.fail("parse update_asset_metadata request", coded(codeInvalidArgument, "at least one of displayName, remark, tags is required"), nil)
+		return s.fail("parse update_asset_metadata request", coded(codeAssetsFavInvalidArgument, "at least one of displayName, remark, tags is required"), nil)
 	}
 
 	// 寻址：显式传入扩展名时直接使用；否则先定位附件（按完整编号或裸编号），
@@ -253,7 +253,7 @@ func missingUploadSources(files []map[string]any) ([]string, error) {
 			return nil, coded(codeFileNotFound, "无法读取源文件：%s：%v", path, err)
 		}
 		if info.IsDir() {
-			return nil, coded(codeInvalidArgument, "argument \"files\" item %d 指向文件夹而不是文件：%s", index+1, path)
+			return nil, coded(codeAssetsFavInvalidArgument, "argument \"files\" item %d 指向文件夹而不是文件：%s", index+1, path)
 		}
 	}
 	return missing, nil
@@ -295,7 +295,7 @@ const (
 // ambiguousErr 把歧义匹配收敛为带可行动提示的参数错误：
 // item.Ext 承载匹配到的全部扩展名（以顿号分隔），避免额外构造并行切片。
 func (item assetItem) ambiguousErr(assetID string) error {
-	return coded(codeInvalidArgument, "附件编号 %s 匹配到多个扩展名（%s），请显式传入 ext 以唯一确定目标", assetID, item.Ext)
+	return coded(codeAssetsFavInvalidArgument, "附件编号 %s 匹配到多个扩展名（%s），请显式传入 ext 以唯一确定目标", assetID, item.Ext)
 }
 
 // matchAsset 按编号精确匹配附件池条目（编号比较忽略大小写与两端空白）：

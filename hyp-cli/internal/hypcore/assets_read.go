@@ -7,8 +7,9 @@ import (
 	"strings"
 )
 
-// codeInvalidArgument 是参数校验失败的标准机器可读错误码（与统一错误码表保持一致）。
-const codeInvalidArgument = "INVALID_ARGUMENT"
+// codeAssetsFavInvalidArgument 是附件 / 收藏夹命令参数校验失败的标准机器可读错误码
+// （与统一错误码表保持一致）。
+const codeAssetsFavInvalidArgument = "INVALID_ARGUMENT"
 
 // runSearchAssets 搜索附件：文本维度、类型、大小、更新时间范围与分页都是同一个接口的参数；
 // 未提供关键词时按过滤条件列出附件（按更新时间倒序）。
@@ -50,14 +51,14 @@ func runSearchAssets(ctx context.Context, input ExecutionInput) ExecutionOutput 
 		return s.fail("parse search_assets request", err, nil)
 	}
 	if _, provided := argumentValue(input, "limit"); provided && limit <= 0 {
-		return s.fail("parse search_assets request", coded(codeInvalidArgument, "argument \"limit\" must be greater than zero"), nil)
+		return s.fail("parse search_assets request", coded(codeAssetsFavInvalidArgument, "argument \"limit\" must be greater than zero"), nil)
 	}
 	offset, err := intArg(input, "offset")
 	if err != nil {
 		return s.fail("parse search_assets request", err, nil)
 	}
 	if _, provided := argumentValue(input, "offset"); provided && offset < 0 {
-		return s.fail("parse search_assets request", coded(codeInvalidArgument, "argument \"offset\" must not be negative"), nil)
+		return s.fail("parse search_assets request", coded(codeAssetsFavInvalidArgument, "argument \"offset\" must not be negative"), nil)
 	}
 
 	params := map[string]any{}
@@ -122,14 +123,14 @@ func runListAssets(ctx context.Context, input ExecutionInput) ExecutionOutput {
 		return s.fail("parse list_assets request", err, nil)
 	}
 	if _, provided := argumentValue(input, "limit"); provided && limit <= 0 {
-		return s.fail("parse list_assets request", coded(codeInvalidArgument, "argument \"limit\" must be greater than zero"), nil)
+		return s.fail("parse list_assets request", coded(codeAssetsFavInvalidArgument, "argument \"limit\" must be greater than zero"), nil)
 	}
 	offset, err := intArg(input, "offset")
 	if err != nil {
 		return s.fail("parse list_assets request", err, nil)
 	}
 	if _, provided := argumentValue(input, "offset"); provided && offset < 0 {
-		return s.fail("parse list_assets request", coded(codeInvalidArgument, "argument \"offset\" must not be negative"), nil)
+		return s.fail("parse list_assets request", coded(codeAssetsFavInvalidArgument, "argument \"offset\" must not be negative"), nil)
 	}
 
 	params := map[string]any{}

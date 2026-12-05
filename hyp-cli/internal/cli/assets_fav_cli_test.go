@@ -30,6 +30,22 @@ func jsonOutput(t *testing.T, stdout string) hypcore.ExecutionOutput {
 	return parsed
 }
 
+// jsonDataField 从 --json 输出中取出结构化 data：
+// 优先顶层的 data（合流后的统一协议），回退 metadata.data（本分支独立协议）。
+func jsonDataField(t *testing.T, stdout string) map[string]any {
+	t.Helper()
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(stdout), &raw); err != nil {
+		t.Fatalf("decode json output: %v (raw=%q)", err, stdout)
+	}
+	if data, ok := raw["data"].(map[string]any); ok {
+		return data
+	}
+	metadata, _ := raw["metadata"].(map[string]any)
+	data, _ := metadata["data"].(map[string]any)
+	return data
+}
+
 func assetPagePayload() map[string]any {
 	return map[string]any{
 		"items": []any{
@@ -433,9 +449,9 @@ func TestAssetPaginationValidationAndEcho(t *testing.T) {
 	if parsed.Metadata["limit"] != float64(1) || parsed.Metadata["offset"] != float64(0) {
 		t.Fatalf("metadata = %#v", parsed.Metadata)
 	}
-	data, _ := parsed.Metadata["data"].(map[string]any)
+	data := jsonDataField(t, stdout)
 	if data == nil || data["total"] != float64(2) {
-		t.Fatalf("metadata.data = %#v", parsed.Metadata["data"])
+		t.Fatalf("structured data = %#v", data)
 	}
 	items, _ := data["items"].([]any)
 	if len(items) != 2 || items[0].(map[string]any)["assetId"] != "abc" {
@@ -501,9 +517,9 @@ func TestFavoritesTreeIndentationAndStructuredData(t *testing.T) {
 		t.Fatalf("note indentation is wrong: %q", parsed.Content)
 	}
 
-	data, _ := parsed.Metadata["data"].(map[string]any)
+	data := jsonDataField(t, stdout)
 	if data == nil || data["rootFolderId"] != "root" || data["updatedAtMs"] != float64(3000) {
-		t.Fatalf("metadata.data = %#v", parsed.Metadata["data"])
+		t.Fatalf("structured data = %#v", data)
 	}
 	folders, _ := data["folders"].(map[string]any)
 	if len(folders) != 3 {
