@@ -48,7 +48,7 @@ var actionDescriptions = map[string]string{
 	hypcore.ActionNoteRelations:        "查看笔记引用关系图：半径、方向，可按 nodes/edges 分段翻页",
 	hypcore.ActionCreateNote:           "新建空笔记（标题、简介、标签、面类型清单）",
 	hypcore.ActionWriteNote:            "整篇写入笔记：一次提交面内容与笔记元数据，未提交的面保持不变",
-	hypcore.ActionPatchFace:            "精确替换某个面里的一段文本，可选替换全部匹配",
+	hypcore.ActionPatchFace:            "精确替换某个面里的一段文本，可选替换全部匹配；也支持 edits 批量补丁（原子执行）",
 	"append_note":                      "在指定面正文末尾追加内容（自动补换行），无需整篇覆写",
 	hypcore.ActionUpdateNoteMetadata:   "修改笔记元数据（标题 / 简介 / 标签），只改提交的字段",
 	hypcore.ActionListFaceKinds:        "列出可用面类型及其设置声明（键名、类型、默认值与可选项）",
@@ -108,6 +108,7 @@ var actionArgumentTypes = map[string]string{
 	"oldString":         "string（逐字匹配，保留原始空白）",
 	"newString":         "string（空串表示删除 oldString）",
 	"replaceAll":        "boolean（缺省 false，仅替换唯一匹配）",
+	"edits":             "object | object[]（批量补丁，每项 {old|oldString, new|newString, replaceAll?}；与 oldString/newString/replaceAll 互斥）",
 	"faceOrder":         "string[]（至少一个 faceId）",
 	"settings":          "object（值为 null 表示删除该设置项）",
 	"mode":              "string（枚举 trash|permanent，缺省 trash）",
@@ -248,18 +249,25 @@ func actionParameters(action string) []actionParameter {
 	return out
 }
 
-// requiredActionArguments 返回动作的必填专属参数副本（未登记的动作没有必填专属参数）。
+// requiredActionArguments 返回动作的「必然必填」专属参数副本：
+// 声明了替代参数的必填项（如 patch_face 的 oldString / newString 可由 edits 替代）
+// 不再计入必然必填，改由可选参数清单呈现；未登记的动作没有必填专属参数。
 func requiredActionArguments(action string) []string {
 	names, ok := actionRequiredArguments[action]
 	if !ok {
 		return []string{}
 	}
-	out := make([]string, len(names))
-	copy(out, names)
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if len(hypcore.ActionAlternativeArguments(action, name)) > 0 {
+			continue
+		}
+		out = append(out, name)
+	}
 	return out
 }
 
-// optionalActionArguments 返回动作的可选专属参数：引擎参数清单去掉必填项，保持字典序。
+// optionalActionArguments 返回动作的可选专属参数：引擎参数清单去掉必然必填项，保持字典序。
 func optionalActionArguments(action string) []string {
 	required := requiredActionArguments(action)
 	out := make([]string, 0, len(hypcore.ActionArguments(action)))
@@ -271,11 +279,19 @@ func optionalActionArguments(action string) []string {
 	return out
 }
 
+// actionExampleExtraArguments 补充动作示例中除必填参数外仍需展示的参数：
+// 例如 patch_face 的经典单条替换参数在声明上可被 edits 整组替代，不再计入必填，
+// 但示例仍应展示这条最常用的调用方式。
+var actionExampleExtraArguments = map[string][]string{
+	hypcore.ActionPatchFace: {"oldString", "newString"},
+}
+
 // actionExample 生成单个动作的 JSON 调用示例：必填参数给出占位值；
 // 序列化时关闭 HTML 转义，示例中的占位符原样可读。
 func actionExample(action string) string {
 	payload := map[string]any{"action": action}
-	for _, key := range requiredActionArguments(action) {
+	keys := append(requiredActionArguments(action), actionExampleExtraArguments[action]...)
+	for _, key := range keys {
 		payload[key] = placeholderValue(key)
 	}
 	var buffer strings.Builder
@@ -293,6 +309,8 @@ func placeholderValue(key string) any {
 	switch key {
 	case "faces":
 		return []map[string]any{{"kind": "markdown", "content": "正文内容"}}
+	case "edits":
+		return []map[string]any{{"oldString": "旧文本", "newString": "新文本"}}
 	case "files":
 		return []map[string]any{{"path": "C:/path/to/file.png"}}
 	case "faceOrder":
@@ -448,6 +466,8 @@ func validateExecArguments(action string, arguments map[string]any) error {
 // 而不是让引擎逐个报第一个缺失项。
 // 寻址参数 dir / noteId 是二选一：只有两者都缺失时才同时列出（与必填清单口径一致）；
 // write_note 的 title 在已有笔记寻址时按引擎语义可省略（沿用原标题），不参与必填报错。
+// 声明了替代参数的必填项（如 patch_face 的 oldString / newString 可由 edits 替代）
+// 已由 requiredActionArguments 从必填清单中剔除，这里只校验真正必然必填的参数。
 func validateExecRequiredArguments(action string, arguments map[string]any) error {
 	required := requiredActionArguments(action)
 	if len(required) == 0 {
@@ -466,9 +486,10 @@ func validateExecRequiredArguments(action string, arguments map[string]any) erro
 				continue
 			}
 		}
-		if !requiredArgumentProvided(arguments, key) {
-			missing = append(missing, key)
+		if requiredArgumentProvided(arguments, key) {
+			continue
 		}
+		missing = append(missing, key)
 	}
 	if len(missing) == 0 {
 		return nil

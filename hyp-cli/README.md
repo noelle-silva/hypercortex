@@ -54,6 +54,7 @@ hyp repo list
 - `hyp note write (--dir <DIR> | --note-id <ID>) [--title T | --title-file PATH] [--note-description D] [--tags t1,t2] [--face-kinds k1,k2] [--faces JSON | --faces-file PATH | [--face-kind K] [--face-id ID] (--content TEXT | --content-file PATH)] [--expected-version V]`
 - `hyp note append (--dir <DIR> | --note-id <ID>) [--face-id ID] (--content TEXT | --content-file PATH) [--expected-version V]`
 - `hyp note patch-face (--dir <DIR> | --note-id <ID>) --face-id <ID> (--old TEXT | --old-file PATH) (--new TEXT | --new-file PATH) [--replace-all] [--expected-version V]`
+- `hyp note patch-face (--dir <DIR> | --note-id <ID>) --face-id <ID> (--edits JSON | --edits-file PATH|-) [--expected-version V]`（批量补丁：单个 `{old,new}` 对象或非空数组，按顺序原子执行；与 `--old`/`--new`/`--replace-all` 互斥）
 - `hyp note update-meta (--dir <DIR> | --note-id <ID>) [--title T | --title-file PATH] [--note-description D] [--tags t1,t2] [--expected-version V]`
 
 ### 面（`face`）

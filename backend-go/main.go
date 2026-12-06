@@ -346,6 +346,17 @@ func (svc *service) dispatch(method string, params json.RawMessage) (any, error)
 		if err != nil {
 			return nil, err
 		}
+		if edits, hasEdits, err := facePatchEditsField(params); err != nil {
+			return nil, err
+		} else if hasEdits {
+			return svc.patchNoteFaceEdits(
+				requireScope(params),
+				stringField(params, "packageDir"),
+				stringField(params, "faceId"),
+				edits,
+				expectedVersion,
+			)
+		}
 		return svc.patchNoteFace(
 			requireScope(params),
 			stringField(params, "packageDir"),

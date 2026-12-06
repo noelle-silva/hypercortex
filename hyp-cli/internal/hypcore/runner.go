@@ -98,7 +98,7 @@ var actionArgumentNames = map[string][]string{
 	ActionListFaceKinds:        {},
 	ActionCreateNote:           {"title", "noteDescription", "tags", "faceKinds", "faces"},
 	ActionWriteNote:            {"dir", "noteId", "title", "noteDescription", "tags", "faceKinds", "faces", "expectedVersion"},
-	ActionPatchFace:            {"dir", "noteId", "faceId", "oldString", "newString", "replaceAll", "expectedVersion"},
+	ActionPatchFace:            {"dir", "noteId", "faceId", "oldString", "newString", "replaceAll", "edits", "expectedVersion"},
 	ActionAppendNote:           {"dir", "noteId", "faceId", "content", "expectedVersion"},
 	ActionSaveFaceOrder:        {"dir", "noteId", "faceOrder", "expectedVersion"},
 	ActionSaveFaceSettings:     {"dir", "noteId", "faceId", "settings", "expectedVersion"},
@@ -125,6 +125,26 @@ var actionRequiredArguments = map[string][]string{
 	ActionSaveFaceSettings: {"faceId"},
 	ActionDeleteFace:       {"faceId"},
 	ActionPublishVersion:   {"commitName"},
+}
+
+// actionRequiredAlternatives 声明必填参数可被另一参数替代：
+// 外层键为动作名，中层键为必填参数名，值为可替代它的参数清单；提供任一替代参数即视为已满足。
+var actionRequiredAlternatives = map[string]map[string][]string{
+	// patch_face 的 oldString / newString 可由批量补丁 edits 替代。
+	ActionPatchFace: {"oldString": {"edits"}, "newString": {"edits"}},
+}
+
+// ActionAlternativeArguments 返回某动作必填参数的可替代参数清单（副本）；无替代时返回 nil。
+// 供 CLI 的直通入口在发请求前按同一口径校验必填项。
+func ActionAlternativeArguments(action string, key string) []string {
+	alternatives := actionRequiredAlternatives[strings.ToLower(strings.TrimSpace(action))]
+	names := alternatives[key]
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]string, len(names))
+	copy(out, names)
+	return out
 }
 
 // commonArgumentNames 是全部动作共用的参数名：含惯例「调用原因」description 与超时/输出预算。
@@ -248,14 +268,28 @@ func validateArguments(input ExecutionInput, action string) error {
 	}
 	missing := make([]string, 0)
 	for _, key := range actionRequiredArguments[action] {
-		if value, ok := argumentValue(input, key); !ok || isBlankArgument(value) {
-			missing = append(missing, key)
+		if value, ok := argumentValue(input, key); ok && !isBlankArgument(value) {
+			continue
 		}
+		if requiredAlternativeProvided(input, action, key) {
+			continue
+		}
+		missing = append(missing, key)
 	}
 	if len(missing) > 0 {
 		return coded(CodeMissingRequiredArgument, "missing required argument(s) for action %s: %s", action, strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// requiredAlternativeProvided 判断必填参数是否被声明的替代参数满足（见 actionRequiredAlternatives）。
+func requiredAlternativeProvided(input ExecutionInput, action string, key string) bool {
+	for _, alternative := range actionRequiredAlternatives[action][key] {
+		if value, ok := argumentValue(input, alternative); ok && !isBlankArgument(value) {
+			return true
+		}
+	}
+	return false
 }
 
 // isBlankArgument 判断参数是否为「空值」：空串与纯空白都视为未提供，其余类型（含 false / 0）视为已提供。
