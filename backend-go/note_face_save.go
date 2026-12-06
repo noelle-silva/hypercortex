@@ -243,55 +243,6 @@ func attachSaveVersion(saved any) any {
 	return saved
 }
 
-// patchNoteFace 对笔记某个面的内容做增量替换编辑（Q24 之外的增量通道）：
-// oldString 必须存在于面内容中；默认要求唯一（出现多次时需提供更多上下文），replaceAll 时全部替换。
-// expectedVersion 与 saveNoteFaces 共用同一防覆盖保险丝语义：不一致时拒绝写入并回报当前版本；
-// 写入成功后结果显式携带新版本标记。
-// 前端仍使用 saveFaces 的全量覆盖语义，本接口专供工具或其他调用者做安全的增量修改。
-func (svc *service) patchNoteFace(scope string, packageDir string, faceID string, oldString string, newString string, replaceAll bool, expectedVersion *float64) (any, error) {
-	dir := strings.TrimSpace(packageDir)
-	face := strings.TrimSpace(faceID)
-	if dir == "" || face == "" {
-		return nil, errors.New("缺少笔记目录或面标识")
-	}
-	if oldString == "" {
-		return nil, errors.New("待替换的旧文本不能为空")
-	}
-	doc, err := svc.loadNoteFace(scope, dir, face)
-	if err != nil {
-		return nil, err
-	}
-	// 防覆盖保险丝：版本不一致时拒绝写入并回报当前版本。
-	if err := checkVersionConflict(noteVersionScope, expectedVersion, doc.UpdatedAtMs); err != nil {
-		return nil, err
-	}
-	content := doc.Content
-	count := strings.Count(content, oldString)
-	if count == 0 {
-		return nil, coded(codePatchNotFound, "未找到要替换的旧文本：请在面内容中确认该文本存在后再修改")
-	}
-	if count > 1 && !replaceAll {
-		return nil, coded(codePatchNotUnique, "旧文本在面内容中不唯一（出现 %d 次），请提供更多上下文或使用 replaceAll 全部替换", count)
-	}
-	next := strings.Replace(content, oldString, newString, 1)
-	if replaceAll {
-		next = strings.ReplaceAll(content, oldString, newString)
-	}
-	// 标题显式回填原值：保存接口对缺失标题的语义是归一为「未命名」，patch 必须保持标题不变。
-	saved, err := svc.saveNoteFacesInput(scope, map[string]any{
-		"id":         doc.NoteID,
-		"title":      doc.NoteTitle,
-		"packageDir": dir,
-		"faces": []any{
-			map[string]any{"faceId": nonEmpty(strings.TrimSpace(doc.Face.ID), face), "kind": doc.Face.Kind, "content": next},
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	return attachSaveVersion(saved), nil
-}
-
 // saveNoteFaceOrder 保存笔记级面顺序（Q35 统一优先级机制的笔记级覆盖）。
 // 只接受笔记内已存在的面，未列出的面由规范化逻辑补齐，任何面都不会因排序而丢失。
 // expectedVersion 与保存接口共用同一防覆盖保险丝语义：不一致时拒绝写入并回报当前版本；

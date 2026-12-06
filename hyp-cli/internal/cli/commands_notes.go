@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -422,6 +423,8 @@ func runNotePatchFace(ctx context.Context, args []string, ioStreams IO) int {
 		{name: "new", kind: flagString},
 		{name: "new-file", kind: flagString},
 		{name: "replace-all", kind: flagBool},
+		{name: "edits", kind: flagString},
+		{name: "edits-file", kind: flagString},
 		{name: "expected-version", kind: flagString},
 	}
 	pf, err := parseFlags(args, specs)
@@ -451,26 +454,34 @@ func runNotePatchFace(ctx context.Context, args []string, ioStreams IO) int {
 	if pf.has("face-id") {
 		arguments["faceId"] = pf.str("face-id")
 	}
-	if pf.has("old") {
-		arguments["oldString"] = pf.str("old")
-	} else if pf.has("old-file") {
-		text, err := readTextFromFileOrStdin(pf.str("old-file"), ioStreams.Stdin)
-		if err != nil {
-			return writeCLIError(ioStreams, hypcore.ActionPatchFace, pf.str("repo"), pf.flagBool("json"), err)
-		}
-		arguments["oldString"] = text
+	edits, err := collectPatchFaceEdits(pf, ioStreams.Stdin)
+	if err != nil {
+		return writeCLIError(ioStreams, hypcore.ActionPatchFace, pf.str("repo"), pf.flagBool("json"), err)
 	}
-	if pf.has("new") {
-		arguments["newString"] = pf.str("new")
-	} else if pf.has("new-file") {
-		text, err := readTextFromFileOrStdin(pf.str("new-file"), ioStreams.Stdin)
-		if err != nil {
-			return writeCLIError(ioStreams, hypcore.ActionPatchFace, pf.str("repo"), pf.flagBool("json"), err)
+	if edits != nil {
+		arguments["edits"] = edits
+	} else {
+		if pf.has("old") {
+			arguments["oldString"] = pf.str("old")
+		} else if pf.has("old-file") {
+			text, err := readTextFromFileOrStdin(pf.str("old-file"), ioStreams.Stdin)
+			if err != nil {
+				return writeCLIError(ioStreams, hypcore.ActionPatchFace, pf.str("repo"), pf.flagBool("json"), err)
+			}
+			arguments["oldString"] = text
 		}
-		arguments["newString"] = text
-	}
-	if pf.has("replace-all") {
-		arguments["replaceAll"] = pf.flagBool("replace-all")
+		if pf.has("new") {
+			arguments["newString"] = pf.str("new")
+		} else if pf.has("new-file") {
+			text, err := readTextFromFileOrStdin(pf.str("new-file"), ioStreams.Stdin)
+			if err != nil {
+				return writeCLIError(ioStreams, hypcore.ActionPatchFace, pf.str("repo"), pf.flagBool("json"), err)
+			}
+			arguments["newString"] = text
+		}
+		if pf.has("replace-all") {
+			arguments["replaceAll"] = pf.flagBool("replace-all")
+		}
 	}
 	if pf.has("expected-version") {
 		v, err := pf.floatVal("expected-version")
@@ -480,6 +491,54 @@ func runNotePatchFace(ctx context.Context, args []string, ioStreams IO) int {
 		arguments["expectedVersion"] = v
 	}
 	return executeAction(ctx, ioStreams, hypcore.ActionPatchFace, pf, arguments)
+}
+
+// collectPatchFaceEdits 读取并校验批量补丁参数：--edits <JSON> 或 --edits-file <PATH|->。
+// 两类参数互斥，且不得与经典单条参数（--old/--old-file/--new/--new-file/--replace-all）混用。
+// 未提供批量补丁时返回 nil（走经典单条通道）；JSON 语法错误归入 INVALID_JSON，
+// 补丁结构错误归入 INVALID_ARGUMENT——两者都在发请求前快速失败。
+func collectPatchFaceEdits(pf *parsedFlags, stdin io.Reader) ([]map[string]any, error) {
+	classicFlags := []string{"old", "old-file", "new", "new-file", "replace-all"}
+	if pf.has("edits") && pf.has("edits-file") {
+		return nil, hypcore.Errorf(hypcore.CodeInvalidArgument, "cannot specify both --edits and --edits-file")
+	}
+	hasEdits := pf.has("edits") || pf.has("edits-file")
+	if !hasEdits {
+		return nil, nil
+	}
+	for _, name := range classicFlags {
+		if pf.has(name) {
+			return nil, hypcore.Errorf(hypcore.CodeInvalidArgument,
+				"cannot combine --edits / --edits-file with --%s：批量补丁请把全部修改写入 JSON，单条替换请改用 --old / --new", name)
+		}
+	}
+	label := "--edits"
+	raw := pf.str("edits")
+	if pf.has("edits-file") {
+		label = "--edits-file"
+		text, err := readTextFromFileOrStdin(pf.str("edits-file"), stdin)
+		if err != nil {
+			return nil, err
+		}
+		raw = text
+	}
+	return decodePatchFaceEdits(raw, label)
+}
+
+// decodePatchFaceEdits 解析批量补丁 JSON：顶层可以是单个补丁对象或非空补丁对象数组；
+// 语法错误归入 INVALID_JSON，结构错误（空数组、未知键、别名冲突、缺失必填项）归入 INVALID_ARGUMENT。
+// 解析复用引擎的规范化逻辑（hypcore.NormalizePatchEdits），CLI 与 hyp exec 的校验口径完全一致。
+func decodePatchFaceEdits(raw string, label string) ([]map[string]any, error) {
+	// 容忍文件 / stdin 开头的 UTF-8 BOM（Windows 下用 PowerShell 重定向生成的文件常带 BOM）。
+	trimmed := strings.TrimSpace(strings.TrimPrefix(raw, "\ufeff"))
+	if trimmed == "" {
+		return nil, hypcore.Errorf(hypcore.CodeInvalidArgument, "%s 内容为空：需要传入补丁对象或非空补丁对象数组", label)
+	}
+	var value any
+	if err := json.Unmarshal([]byte(trimmed), &value); err != nil {
+		return nil, jsonSyntaxError(label, err)
+	}
+	return hypcore.NormalizePatchEdits(value)
 }
 
 func runNoteUpdateMeta(ctx context.Context, args []string, ioStreams IO) int {
@@ -779,7 +838,7 @@ func printNoteHelp(w io.Writer) {
   relations    查看引用 / 被引用关系（可按 nodes / edges 分段翻页）
   create       新建笔记（可一步写入正文）
   write        整篇写入面内容与元数据（标题可省略，沿用原标题）
-  patch-face   精确改字（替换面内一段文本）
+  patch-face   精确改字（替换面内一段文本，支持单条或批量补丁）
   update-meta  修改笔记元数据（标题 / 简介 / 标签）
   append       在指定面末尾追加内容（自动补换行）
 
@@ -953,24 +1012,37 @@ func printNoteWriteHelp(w io.Writer) {
 }
 
 func printNotePatchFaceHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp note patch-face - 精确改字（替换面内一段文本）
+	fmt.Fprint(w, `hyp note patch-face - 精确改字（替换面内一段文本，支持批量补丁）
 
 用法:
   hyp note patch-face (--dir <DIR> | --note-id <ID>) --face-id <ID> [选项]
+  批量：--edits <JSON> 或 --edits-file <PATH|->（单个补丁对象或非空补丁对象数组）
 
 参数:
   --dir <DIR>               笔记目录；--note-id <ID> 可替代，经搜索索引解析目录
   --face-id <ID>            目标面标识（必填）
-  --old <TEXT>              待替换的旧文本（必填；保留原文空白）
+  --old <TEXT>              待替换的旧文本（保留原文空白）
   --old-file <PATH|->       从文件读取旧文本（"-" 从 stdin）；与 --old 互斥
   --new <TEXT>              替换后的新文本；传空串表示删除旧文本（与 --new-file 互斥）
   --new-file <PATH|->       从文件读取新文本（"-" 从 stdin）
   --replace-all             替换全部匹配；缺省要求唯一匹配
+  --edits <JSON>            批量补丁：单个对象或非空数组，每项 {old|oldString, new|newString, replaceAll?}
+  --edits-file <PATH|->     从文件读取批量补丁 JSON（"-" 从 stdin）
   --expected-version <V>    乐观锁版本（正整数）
+
+说明:
+  --edits / --edits-file 与 --old / --old-file / --new / --new-file / --replace-all 互斥。
+  批量补丁按数组顺序生效（后一项作用于前一项产出的文本），后端原子执行：
+  任一项失败则整批不写盘、不推进版本；全部成功才保存一次。
 
 示例:
   hyp note patch-face --dir Notes/2026-12/n1 --face-id text --old "旧" --new "新"
   hyp note patch-face --note-id n1 --face-id text --old "旧段" --new-file - < patch.txt
+  hyp note patch-face --dir Notes/2026-12/n1 --face-id text --edits '[{"old":"旧1","new":"新1"},{"old":"旧2","new":"新2","replaceAll":true}]'
+  PowerShell stdin 示例:
+    @'
+    [{"old":"旧片段1","new":"新片段1"},{"old":"旧片段2","new":"新片段2"}]
+    '@ | hyp note patch-face --note-id <ID> --face-id text --edits-file -
 `)
 }
 

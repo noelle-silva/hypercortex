@@ -235,7 +235,8 @@ func writeNoteRequestsChanges(input ExecutionInput, title string, faceKinds []st
 	return false
 }
 
-// runPatchFace 精确改字：在某个面里替换一段文本，可选替换全部匹配。
+// runPatchFace 精确改字：在某个面里替换一段文本，可选替换全部匹配；
+// 也可通过 edits 提交单个补丁对象或批量补丁数组（与经典单条参数互斥）。
 func runPatchFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	s, err := openSession(input, ActionPatchFace)
 	if err != nil {
@@ -249,18 +250,7 @@ func runPatchFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if err != nil {
 		return s.fail("parse patch_face request", err, nil)
 	}
-	oldString, err := rawStringArg(input, "oldString", true)
-	if err != nil {
-		return s.fail("parse patch_face request", err, nil)
-	}
-	if _, ok := argumentValue(input, "newString"); !ok {
-		return s.fail("parse patch_face request", fmt.Errorf("argument \"newString\" is required (use an empty string to delete the old text)"), nil)
-	}
-	newString, err := rawStringArg(input, "newString", false)
-	if err != nil {
-		return s.fail("parse patch_face request", err, nil)
-	}
-	replaceAll, err := boolArg(input, "replaceAll")
+	edits, hasEdits, err := patchFaceEditsArg(input)
 	if err != nil {
 		return s.fail("parse patch_face request", err, nil)
 	}
@@ -269,9 +259,31 @@ func runPatchFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 		return s.fail("parse patch_face request", err, nil)
 	}
 
-	params := map[string]any{"packageDir": dir, "faceId": faceID, "oldString": oldString, "newString": newString}
-	if replaceAll {
-		params["replaceAll"] = true
+	params := map[string]any{"packageDir": dir, "faceId": faceID}
+	replaceAll := false
+	if hasEdits {
+		params["edits"] = edits
+	} else {
+		oldString, err := rawStringArg(input, "oldString", true)
+		if err != nil {
+			return s.fail("parse patch_face request", err, nil)
+		}
+		if _, ok := argumentValue(input, "newString"); !ok {
+			return s.fail("parse patch_face request", fmt.Errorf("argument \"newString\" is required (use an empty string to delete the old text)"), nil)
+		}
+		newString, err := rawStringArg(input, "newString", false)
+		if err != nil {
+			return s.fail("parse patch_face request", err, nil)
+		}
+		replaceAll, err = boolArg(input, "replaceAll")
+		if err != nil {
+			return s.fail("parse patch_face request", err, nil)
+		}
+		params["oldString"] = oldString
+		params["newString"] = newString
+		if replaceAll {
+			params["replaceAll"] = true
+		}
 	}
 	setNumber(params, "expectedVersion", expectedVersion)
 	raw, err := s.client.call(ctx, "hypercortex.notes.patchFace", params)
@@ -282,14 +294,28 @@ func runPatchFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return s.fail("decode patch face result", err, nil)
 	}
+	editCount := 1
+	if hasEdits {
+		editCount = len(edits)
+	}
+	outcome := patchFaceOutcomeFromResult(hasEdits, editCount, replaceAll, result)
 	version := noteResultVersion(result)
 	facts := []resultFact{
 		textFact("noteId", result.Meta.ID),
 		textFact("faceId", faceID),
 		numberFact("version", version),
+		intFact("editsApplied", outcome.EditsApplied),
+		intFact("replacements", outcome.Replacements),
 	}
-	metadata := map[string]any{"noteId": result.Meta.ID, "dir": dir, "faceId": faceID, "version": int64(version)}
-	return s.succeed(ActionPatchFace, renderPatchFace(result, faceID, replaceAll), facts, metadata)
+	metadata := map[string]any{
+		"noteId":       result.Meta.ID,
+		"dir":          dir,
+		"faceId":       faceID,
+		"version":      int64(version),
+		"editsApplied": outcome.EditsApplied,
+		"replacements": outcome.Replacements,
+	}
+	return s.succeed(ActionPatchFace, renderPatchFace(result, faceID, outcome), facts, metadata)
 }
 
 // classifyPatchError 把 patch_face 的语义失败收敛到两类稳定错误码：
@@ -614,13 +640,15 @@ func renderTitleState(title string, changed bool) string {
 	return fmt.Sprintf("- 标题状态：%s（%s）\n", state, title)
 }
 
-// renderPatchFace 渲染改字结果。
-func renderPatchFace(result noteSaveResult, faceID string, replaceAll bool) string {
+// renderPatchFace 渲染改字结果：批量补丁给出应用项数与替换处数，经典单条给出匹配方式。
+func renderPatchFace(result noteSaveResult, faceID string, outcome patchFaceOutcome) string {
 	var builder strings.Builder
 	builder.WriteString("## 修改面内容\n\n")
 	fmt.Fprintf(&builder, "- noteId：%s\n", result.Meta.ID)
 	fmt.Fprintf(&builder, "- faceId：%s\n", faceID)
-	if replaceAll {
+	if outcome.Batch {
+		builder.WriteString(renderPatchFaceEditsSummary(outcome))
+	} else if outcome.ReplaceAll {
 		builder.WriteString("- 替换方式：全部匹配\n")
 	} else {
 		builder.WriteString("- 替换方式：唯一匹配\n")

@@ -85,11 +85,14 @@ type noteMeta struct {
 }
 
 // noteSaveResult 是保存 / 补丁 / 面顺序 / 面设置等笔记写入结果的公共视图：
-// meta + manifest + 显式的新版本标记。
+// meta + manifest + 显式的新版本标记；改字类结果另带补丁执行事实
+// editsApplied（应用补丁数）与 replacements（实际替换处数）。
 type noteSaveResult struct {
-	Meta     noteMeta     `json:"meta"`
-	Manifest noteManifest `json:"manifest"`
-	Version  float64      `json:"version"`
+	Meta         noteMeta     `json:"meta"`
+	Manifest     noteManifest `json:"manifest"`
+	Version      float64      `json:"version"`
+	EditsApplied int          `json:"editsApplied"`
+	Replacements int          `json:"replacements"`
 }
 
 // noteMetadataResult 是笔记元数据增量入口的结果视图。
