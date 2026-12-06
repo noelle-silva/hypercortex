@@ -129,7 +129,7 @@ func TestCLIVersionAndHelp(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, `"version": "`+wantVer+`"`) {
 		t.Fatalf("version --json => code=%d stdout=%q", code, stdout)
 	}
-	for _, topic := range []string{"config", "repo", "note", "face", "version", "asset", "fav", "trash", "exec"} {
+	for _, topic := range []string{"config", "repo", "note", "face", "version", "asset", "fav", "trash", "ref", "exec"} {
 		code, stdout, stderr := runCLI([]string{"help", topic}, "")
 		if code != 0 || stderr != "" || strings.TrimSpace(stdout) == "" {
 			t.Fatalf("help %s failed: code=%d stderr=%q", topic, code, stderr)

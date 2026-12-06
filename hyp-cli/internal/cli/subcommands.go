@@ -16,6 +16,7 @@ var groupSubcommands = map[string][]string{
 	"asset":   {"search", "list", "upload", "update-meta"},
 	"fav":     {"list", "create-folder", "update-folder", "add", "remove", "rm", "move", "mv"},
 	"trash":   {"list"},
+	"ref":     {"check", "pin"},
 	"repo":    {"list", "add", "remove", "rm"},
 	"config":  {"path", "show", "set"},
 }
@@ -42,6 +43,7 @@ var groupHelpPrinter = map[string]func(io.Writer){
 	"asset":   printAssetHelp,
 	"fav":     printFavoritesHelp,
 	"trash":   printTrashHelp,
+	"ref":     printRefHelp,
 	"repo":    printRepoHelp,
 	"config":  printConfigHelp,
 }

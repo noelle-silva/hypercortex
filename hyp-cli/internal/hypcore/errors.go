@@ -59,6 +59,7 @@ const (
 	// 其他通用错误（退出码 1）
 	CodeInternalError   = "INTERNAL_ERROR"
 	CodeExecutionFailed = "EXECUTION_FAILED"
+	CodeRefCheckFailed  = "REF_CHECK_FAILED"
 )
 
 // codedError 是带错误码的错误：Error 只给可读文案，码经 ErrorCode 提取。
