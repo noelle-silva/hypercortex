@@ -6,7 +6,7 @@ HyperCortex 知识库的统一读写命令行工具（纯 Go、零外部依赖�
 
 **核心边界与安全约束**
 - **便携数据目录**：配置与密钥永远跟随可执行文件，不写 `%APPDATA%` 或 `~/.config`。覆盖优先级：`--data-dir <DIR>` > 环境变量 `HYP_DATA_DIR` > `<exe 同级>/hyp-data/config.json`。
-- **无默认仓库机制**：所有远端读写命令必须显式传入 `-r/--repo <ID>`，防止多仓库误读误写；`config show` 与 `repo list` 永不输出原始密钥。
+- **无默认仓库机制**：所有远端读写命令必须显式传入 `-r/--repo <ID>`（平台级只读命令 `guide` 除外），防止多仓库误读误写；`config show` 与 `repo list` 永不输出原始密钥。
 - **乐观锁防覆盖**：写操作支持 `--expected-version` 校验，避免并发静默覆盖。
 
 ## 初始化与接入
@@ -19,7 +19,7 @@ hyp repo list
 
 ## 命令分组与帮助入口
 
-命令分组：`config` · `repo` · `note` · `face` · `version` · `asset` · `fav` · `trash` · `exec`（全部底层动作 JSON 直通）。  
+命令分组：`config` · `repo` · `note` · `face` · `version` · `asset` · `fav` · `trash` · `guide`（从应用实时拉取平台指南）· `exec`（全部底层动作 JSON 直通）。  
 各命令完整参数、选项与动作 schema 以内置帮助为准：
 
 ```powershell

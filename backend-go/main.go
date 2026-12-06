@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"fast-window-hypercortex-backend/faceplugin"
+	"fast-window-hypercortex-backend/guides"
 )
 
 type service struct {
@@ -495,6 +496,11 @@ func (svc *service) dispatch(method string, params json.RawMessage) (any, error)
 		return svc.deleteExternalAccessKey(stringField(params, "key"))
 	case "hypercortex.access.savePort":
 		return svc.saveExternalAccessPort(numberField(params, "port"))
+
+	case "hypercortex.guides.list":
+		return guides.ListResult{Guides: guides.List()}, nil
+	case "hypercortex.guides.get":
+		return loadPlatformGuide(stringField(params, "name"))
 
 	case "hypercortex.host.openDir":
 		return nil, svc.openDir(stringField(params, "dir"))

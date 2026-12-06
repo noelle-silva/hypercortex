@@ -42,6 +42,7 @@ var groupHelpPrinter = map[string]func(io.Writer){
 	"asset":   printAssetHelp,
 	"fav":     printFavoritesHelp,
 	"trash":   printTrashHelp,
+	"guide":   printGuideHelp,
 	"repo":    printRepoHelp,
 	"config":  printConfigHelp,
 }

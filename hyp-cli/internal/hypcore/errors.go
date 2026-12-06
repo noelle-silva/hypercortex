@@ -51,6 +51,7 @@ const (
 	CodeFolderNotFound  = "FOLDER_NOT_FOUND"
 	CodeAssetNotFound   = "ASSET_NOT_FOUND"
 	CodeFileNotFound    = "FILE_NOT_FOUND"
+	CodeGuideNotFound   = "GUIDE_NOT_FOUND"
 
 	// 并发 / 状态冲突（退出码 6）
 	CodeVersionConflict   = "VERSION_CONFLICT"

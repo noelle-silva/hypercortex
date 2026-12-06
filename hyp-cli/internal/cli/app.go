@@ -47,7 +47,8 @@ func ExitCodeForError(code string) int {
 		hypcore.CodeNetworkError, hypcore.CodeInvalidResponse:
 		return ExitNetwork
 	case hypcore.CodeNoteNotFound, hypcore.CodeFaceNotFound, hypcore.CodeVersionNotFound,
-		hypcore.CodeFolderNotFound, hypcore.CodeAssetNotFound, hypcore.CodeFileNotFound:
+		hypcore.CodeFolderNotFound, hypcore.CodeAssetNotFound, hypcore.CodeFileNotFound,
+		hypcore.CodeGuideNotFound:
 		return ExitNotFound
 	case hypcore.CodeVersionConflict, hypcore.CodeDuplicateFavorite:
 		return ExitConflict
@@ -115,6 +116,8 @@ func Run(ctx context.Context, args []string, ioStreams IO) int {
 		return runFavoritesGroup(ctx, combined, ioStreams)
 	case "trash":
 		return runTrashGroup(ctx, combined, ioStreams)
+	case "guide", "guides":
+		return runGuideGroup(ctx, combined, ioStreams)
 	case "exec":
 		return runExecCommand(ctx, combined, ioStreams)
 	default:
@@ -506,6 +509,8 @@ func runHelp(ctx context.Context, args []string, ioStreams IO) int {
 		printFavoritesHelp(ioStreams.Stdout)
 	case "trash":
 		printTrashHelp(ioStreams.Stdout)
+	case "guide", "guides":
+		printGuideHelp(ioStreams.Stdout)
 	case "exec":
 		printExecHelp(ioStreams.Stdout)
 	default:
@@ -529,6 +534,7 @@ func printRootHelp(w io.Writer) {
   asset     附件管理（search / list / upload / update-meta）
   fav       收藏夹管理（list / create-folder / update-folder / add / remove / move）
   trash     回收站只读查看（list）
+  guide     从 HyperCortex 应用实时获取平台指南（无参数列目录 / <主题名> 读全文）
   exec      按原始动作名直接以 JSON 入参调用任意 %d 项能力（--list-actions 查看动作清单）
 
 全局选项:
