@@ -30,6 +30,7 @@ const (
 	codePathEscape         = "PATH_ESCAPE"
 	codeFolderNotFound     = "FOLDER_NOT_FOUND"
 	codeNoteNotFound       = "NOTE_NOT_FOUND"
+	codeGuideNotFound      = "GUIDE_NOT_FOUND"
 	// codeUnknownRelationDirection 标识引用关系查询的方向参数非法。
 	codeUnknownRelationDirection = "UNKNOWN_RELATION_DIRECTION"
 )
@@ -117,6 +118,8 @@ func errorSubject(method string) string {
 		return "应用数据"
 	case strings.HasPrefix(method, "hypercortex.access."):
 		return "访问配置"
+	case strings.HasPrefix(method, "hypercortex.guides."):
+		return "指南"
 	default:
 		return "数据"
 	}
@@ -143,6 +146,8 @@ func errorSubjectCode(method string) string {
 		return "SEARCH"
 	case strings.HasPrefix(method, "hypercortex.repoState."):
 		return "REPO_STATE"
+	case strings.HasPrefix(method, "hypercortex.guides."):
+		return "GUIDE"
 	default:
 		return "DATA"
 	}

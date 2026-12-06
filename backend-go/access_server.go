@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"fast-window-hypercortex-backend/guides"
 )
 
 // accessMaxBodyBytes 限制外部请求体大小：JSON-RPC 请求本身很小，超出即无法解析。
@@ -89,6 +91,10 @@ func (a *accessServer) shutdownLocked() {
 }
 
 func (a *accessServer) handle(w http.ResponseWriter, r *http.Request) {
+	if isGuideRoute(r.URL.Path) {
+		a.handleGuide(w, r)
+		return
+	}
 	if r.Method != http.MethodPost || r.URL.Path != "/rpc" {
 		http.NotFound(w, r)
 		return
@@ -225,4 +231,59 @@ func writeAccessResponse(w http.ResponseWriter, status int, payload accessRespon
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// isGuideRoute 判断路径是否属于平台级只读指南入口（/guides、/guides/<name> 及单数别名 /guide）。
+func isGuideRoute(path string) bool {
+	return path == "/guides" || strings.HasPrefix(path, "/guides/") ||
+		path == "/guide" || strings.HasPrefix(path, "/guide/")
+}
+
+// handleGuide 提供平台级只读指南接口，不绑定仓库作用域、不要求仓库访问密钥：
+//   - GET /guides        列出全部可用指南的目录（name / title / summary / when）
+//   - GET /guides/<name> 获取指定主题指南的完整元数据与 Markdown 原文
+func (a *accessServer) handleGuide(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeAccessResponse(w, http.StatusMethodNotAllowed, accessFailure("指南接口仅支持 GET 请求"))
+		return
+	}
+	name := ""
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/guides/"):
+		name = strings.TrimPrefix(r.URL.Path, "/guides/")
+	case strings.HasPrefix(r.URL.Path, "/guide/"):
+		name = strings.TrimPrefix(r.URL.Path, "/guide/")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		writeAccessResponse(w, http.StatusOK, accessSuccess(guides.ListResult{Guides: guides.List()}))
+		return
+	}
+	if strings.Contains(name, "/") {
+		writeAccessResponse(w, http.StatusNotFound, accessError("hypercortex.guides.get", guideNotFoundError(name)))
+		return
+	}
+	doc, err := loadPlatformGuide(name)
+	if err != nil {
+		writeAccessResponse(w, http.StatusNotFound, accessError("hypercortex.guides.get", err))
+		return
+	}
+	writeAccessResponse(w, http.StatusOK, accessSuccess(doc))
+}
+
+func loadPlatformGuide(name string) (guides.Document, error) {
+	trimmed := strings.TrimSpace(name)
+	doc, ok := guides.Get(trimmed)
+	if !ok {
+		return guides.Document{}, guideNotFoundError(trimmed)
+	}
+	return doc, nil
+}
+
+func guideNotFoundError(name string) error {
+	available := strings.Join(guides.Names(), "、")
+	if strings.TrimSpace(name) == "" {
+		return coded(codeGuideNotFound, "请指定指南名称（可用主题：%s）", available)
+	}
+	return coded(codeGuideNotFound, "未找到指南 %q（可用主题：%s）", name, available)
 }
