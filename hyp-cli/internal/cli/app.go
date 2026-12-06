@@ -115,6 +115,8 @@ func Run(ctx context.Context, args []string, ioStreams IO) int {
 		return runFavoritesGroup(ctx, combined, ioStreams)
 	case "trash":
 		return runTrashGroup(ctx, combined, ioStreams)
+	case "ref", "refs":
+		return runRefGroup(ctx, combined, ioStreams)
 	case "exec":
 		return runExecCommand(ctx, combined, ioStreams)
 	default:
@@ -506,6 +508,8 @@ func runHelp(ctx context.Context, args []string, ioStreams IO) int {
 		printFavoritesHelp(ioStreams.Stdout)
 	case "trash":
 		printTrashHelp(ioStreams.Stdout)
+	case "ref", "refs":
+		printRefHelp(ioStreams.Stdout)
 	case "exec":
 		printExecHelp(ioStreams.Stdout)
 	default:
@@ -529,6 +533,7 @@ func printRootHelp(w io.Writer) {
   asset     附件管理（search / list / upload / update-meta）
   fav       收藏夹管理（list / create-folder / update-folder / add / remove / move）
   trash     回收站只读查看（list）
+  ref       外部文档引用检查与锚定（check / pin）
   exec      按原始动作名直接以 JSON 入参调用任意 %d 项能力（--list-actions 查看动作清单）
 
 全局选项:
