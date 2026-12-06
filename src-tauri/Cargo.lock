@@ -1683,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "hypercortex-app"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "arboard",
  "base64 0.22.1",
