@@ -10,6 +10,7 @@ dist-app/
 # ---------- Rust / Tauri 构建产物 ----------
 src-tauri/target/
 src-tauri/binaries/
+src-tauri/gen/schemas/
 target/
 
 # ---------- Go 构建产物 ----------
