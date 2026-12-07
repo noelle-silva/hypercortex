@@ -248,6 +248,7 @@ func noteMetaFromManifest(manifest noteManifest, packageDir string) noteMeta {
 		ID:          manifest.ID,
 		Title:       manifest.Title,
 		Description: manifest.Description,
+		Tags:        manifest.Tags,
 		Dir:         filepath.ToSlash(packageDir),
 		CreatedAtMs: manifest.CreatedAtMs,
 		UpdatedAtMs: manifest.UpdatedAtMs,

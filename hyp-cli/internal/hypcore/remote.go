@@ -76,12 +76,14 @@ type noteManifest struct {
 }
 
 type noteMeta struct {
-	ID          string  `json:"id"`
-	Title       string  `json:"title"`
-	Description string  `json:"description"`
-	Dir         string  `json:"dir"`
-	CreatedAtMs float64 `json:"createdAtMs"`
-	UpdatedAtMs float64 `json:"updatedAtMs"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	// Tags 为旧服务端响应缺失该字段时保持 nil：list_favorites 据此决定是否回退读取清单。
+	Tags        []string `json:"tags"`
+	Dir         string   `json:"dir"`
+	CreatedAtMs float64  `json:"createdAtMs"`
+	UpdatedAtMs float64  `json:"updatedAtMs"`
 }
 
 // noteSaveResult 是保存 / 补丁 / 面顺序 / 面设置等笔记写入结果的公共视图：

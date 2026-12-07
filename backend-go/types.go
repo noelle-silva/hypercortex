@@ -51,14 +51,36 @@ type fileEntry struct {
 	ModifiedMs  float64 `json:"modifiedMs"`
 }
 
+// noteIndexVersion 是笔记索引的结构版本：2 起每条元数据都携带 tags 字段。
+// 读取到旧版索引（version < 2 或缺少 tags 字段）时由 loadNoteIndex 自动重建并回写。
+const noteIndexVersion = 2
+
 type noteMeta struct {
 	ID          string      `json:"id"`
 	Title       string      `json:"title"`
 	Description string      `json:"description"`
+	Tags        []string    `json:"tags"`
 	Dir         string      `json:"dir"`
 	CreatedAtMs float64     `json:"createdAtMs"`
 	UpdatedAtMs float64     `json:"updatedAtMs"`
 	Icon        *entityIcon `json:"icon,omitempty"`
+}
+
+// normalizeNoteMeta 归一笔记索引元数据：缺失的标签切片归一为空切片，
+// 保证索引与接口响应中的 tags 始终是 [] 而非 null。
+func normalizeNoteMeta(meta noteMeta) noteMeta {
+	if meta.Tags == nil {
+		meta.Tags = []string{}
+	}
+	return meta
+}
+
+// MarshalJSON 保证 tags 字段始终序列化为 []：旧索引或调用方手写的
+// noteMeta 即使没有显式赋值标签，也不会把 null 写回磁盘或透传给客户端。
+func (meta noteMeta) MarshalJSON() ([]byte, error) {
+	type plain noteMeta
+	normalized := plain(normalizeNoteMeta(meta))
+	return json.Marshal(normalized)
 }
 
 type noteIndex struct {
@@ -204,17 +226,17 @@ type noteFaceDoc struct {
 }
 
 type assetIndexEntry struct {
-	MetadataVersion int      `json:"metadataVersion"`
-	AssetID         string   `json:"assetId"`
-	Ext             string   `json:"ext"`
-	Path            string   `json:"path"`
-	Kind            string   `json:"kind"`
-	Mime            string   `json:"mime,omitempty"`
-	Size            int64    `json:"size"`
-	CreatedAtMs     float64  `json:"createdAtMs"`
-	UploadedAtMs    float64  `json:"uploadedAtMs"`
-	UpdatedAtMs     float64  `json:"updatedAtMs"`
-	ModifiedMs      float64  `json:"modifiedMs"`
+	MetadataVersion int         `json:"metadataVersion"`
+	AssetID         string      `json:"assetId"`
+	Ext             string      `json:"ext"`
+	Path            string      `json:"path"`
+	Kind            string      `json:"kind"`
+	Mime            string      `json:"mime,omitempty"`
+	Size            int64       `json:"size"`
+	CreatedAtMs     float64     `json:"createdAtMs"`
+	UploadedAtMs    float64     `json:"uploadedAtMs"`
+	UpdatedAtMs     float64     `json:"updatedAtMs"`
+	ModifiedMs      float64     `json:"modifiedMs"`
 	SourceName      string      `json:"sourceName,omitempty"`
 	DisplayName     string      `json:"displayName,omitempty"`
 	Remark          string      `json:"remark,omitempty"`
@@ -228,16 +250,16 @@ type assetIndex struct {
 }
 
 type assetPoolItem struct {
-	RelPath      string   `json:"relPath"`
-	Name         string   `json:"name"`
-	AssetID      string   `json:"assetId"`
-	Ext          string   `json:"ext"`
-	Kind         string   `json:"kind"`
-	Mime         string   `json:"mime,omitempty"`
-	SourceName   string   `json:"sourceName,omitempty"`
-	DisplayName  string   `json:"displayName,omitempty"`
-	Remark       string   `json:"remark,omitempty"`
-	Tags         []string `json:"tags"`
+	RelPath      string      `json:"relPath"`
+	Name         string      `json:"name"`
+	AssetID      string      `json:"assetId"`
+	Ext          string      `json:"ext"`
+	Kind         string      `json:"kind"`
+	Mime         string      `json:"mime,omitempty"`
+	SourceName   string      `json:"sourceName,omitempty"`
+	DisplayName  string      `json:"displayName,omitempty"`
+	Remark       string      `json:"remark,omitempty"`
+	Tags         []string    `json:"tags"`
 	Size         int64       `json:"size"`
 	CreatedAtMs  float64     `json:"createdAtMs"`
 	UploadedAtMs float64     `json:"uploadedAtMs"`
@@ -247,18 +269,18 @@ type assetPoolItem struct {
 }
 
 type trashItem struct {
-	Kind        string      `json:"kind"`
-	ID          string      `json:"id"`
-	Title       string      `json:"title"`
-	Dir         string      `json:"dir"`
-	AssetID     string      `json:"assetId,omitempty"`
-	Ext         string      `json:"ext,omitempty"`
-	NoteID      string      `json:"noteId,omitempty"`
-	FaceID      string      `json:"faceId,omitempty"`
-	CreatedAtMs float64     `json:"createdAtMs"`
-	UpdatedAtMs float64     `json:"updatedAtMs"`
-	DeletedAtMs float64     `json:"deletedAtMs"`
-	OriginalDir string      `json:"originalDir"`
+	Kind        string  `json:"kind"`
+	ID          string  `json:"id"`
+	Title       string  `json:"title"`
+	Dir         string  `json:"dir"`
+	AssetID     string  `json:"assetId,omitempty"`
+	Ext         string  `json:"ext,omitempty"`
+	NoteID      string  `json:"noteId,omitempty"`
+	FaceID      string  `json:"faceId,omitempty"`
+	CreatedAtMs float64 `json:"createdAtMs"`
+	UpdatedAtMs float64 `json:"updatedAtMs"`
+	DeletedAtMs float64 `json:"deletedAtMs"`
+	OriginalDir string  `json:"originalDir"`
 	// Icon 是回收站条目的展示图标：图片图标的 Path 指向图标文件当前所在位置（仓库根相对），
 	// 供列表直接渲染；恢复时仍按元数据里记录的原始位置放回。
 	Icon *entityIcon `json:"icon,omitempty"`
