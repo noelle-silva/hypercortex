@@ -15,15 +15,27 @@ func (svc *service) loadNoteIndex(scope string) (noteIndex, error) {
 		return noteIndex{}, err
 	}
 	var idx noteIndex
-	if err := readJSONFile(path, &idx); err == nil && idx.Version == 1 && idx.Notes != nil {
+	if err := readJSONFile(path, &idx); err == nil && idx.Version == noteIndexVersion && idx.Notes != nil && noteIndexTagsComplete(idx) {
 		return idx, nil
 	}
-	idx = noteIndex{Version: 1, Notes: map[string]noteMeta{}}
+	// 旧版索引（version 1）没有 tags 字段：整体重建并回写，保证索引与笔记清单一致。
+	idx = noteIndex{Version: noteIndexVersion, Notes: map[string]noteMeta{}}
 	return svc.rebuildNoteIndexInto(scope, idx)
 }
 
+// noteIndexTagsComplete 判断索引里的每条元数据是否都带 tags 字段。
+// JSON 中该字段缺失或为 null 都会解码成 nil，二者都视为旧版索引需要重建。
+func noteIndexTagsComplete(idx noteIndex) bool {
+	for _, meta := range idx.Notes {
+		if meta.Tags == nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (svc *service) rebuildNoteIndex(scope string) (noteIndex, error) {
-	return svc.rebuildNoteIndexInto(scope, noteIndex{Version: 1, Notes: map[string]noteMeta{}})
+	return svc.rebuildNoteIndexInto(scope, noteIndex{Version: noteIndexVersion, Notes: map[string]noteMeta{}})
 }
 
 func (svc *service) rebuildNoteIndexInto(scope string, idx noteIndex) (noteIndex, error) {
@@ -62,7 +74,7 @@ func (svc *service) rebuildNoteIndexInto(scope string, idx noteIndex) (noteIndex
 			if updated <= 0 {
 				updated = modified
 			}
-			notes[manifest.ID] = noteMeta{ID: manifest.ID, Title: nonEmpty(manifest.Title, "未命名"), Description: manifest.Description, Dir: rel, CreatedAtMs: created, UpdatedAtMs: updated, Icon: manifest.Icon}
+			notes[manifest.ID] = normalizeNoteMeta(noteMeta{ID: manifest.ID, Title: nonEmpty(manifest.Title, "未命名"), Description: manifest.Description, Tags: manifest.Tags, Dir: rel, CreatedAtMs: created, UpdatedAtMs: updated, Icon: manifest.Icon})
 		}
 	}
 	idx.Notes = notes

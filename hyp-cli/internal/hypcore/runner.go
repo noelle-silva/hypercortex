@@ -84,7 +84,7 @@ var actionArgumentNames = map[string][]string{
 	ActionSearchNotes:   {"query", "fields", "faceKinds", "folderId", "updatedFromMs", "updatedToMs", "limit", "offset"},
 	ActionReadNote:      {"dir", "noteId", "offset", "limit"},
 	ActionNoteRelations: {"dir", "noteId", "radius", "direction", "section", "limit", "offset"},
-	ActionListFavorites: {},
+	ActionListFavorites: {"folderId", "depth", "foldersOnly", "fields", "tags"},
 	ActionListRepos:     {},
 	ActionSearchAssets:  {"query", "fields", "kind", "sizeFrom", "sizeTo", "updatedFromMs", "updatedToMs", "limit", "offset"},
 	ActionListAssets:    {"limit", "offset"},
@@ -351,6 +351,28 @@ func openSession(input ExecutionInput, action string) (session, error) {
 // 都拥有干净的顶层 data，字段口径与读动作保持一致。
 func (s session) succeed(action string, payload string, facts []resultFact, metadata map[string]any) ExecutionOutput {
 	content, truncated := composeContent(payload, action, s.entry.ID, facts, s.maxOutput)
+	return s.successOutput(action, content, truncated, metadata)
+}
+
+// succeedWithHint 与 succeed 相同，但正文发生截断时在正文末尾（信息条之前）
+// 追加可行动提示；提示与正文共用同一字符预算，保证提示本身完整可读。
+func (s session) succeedWithHint(action string, payload string, hint string, facts []resultFact, metadata map[string]any) ExecutionOutput {
+	content, truncated := composeContent(payload, action, s.entry.ID, facts, s.maxOutput)
+	if truncated {
+		reduced := s.maxOutput - runeCount(hint)
+		if reduced < 1 {
+			reduced = 1
+		}
+		body, _ := truncateBody(payload, reduced)
+		// 提示与正文共用预算：拼上提示后通常回到预算内，因此必须显式携带 truncated 事实，
+		// 保证信息条与 metadata 的口径一致。
+		content, _ = composeContent(strings.TrimRight(body, "\n")+hint, action, s.entry.ID, withFact(facts, "truncated", "true"), s.maxOutput)
+	}
+	return s.successOutput(action, content, truncated, metadata)
+}
+
+// successOutput 完成成功结果的信封装配：补全动作 / 仓库 / 调用备注与 data 视图。
+func (s session) successOutput(action, content string, truncated bool, metadata map[string]any) ExecutionOutput {
 	if metadata == nil {
 		metadata = map[string]any{}
 	}

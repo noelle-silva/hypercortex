@@ -540,6 +540,13 @@ func TestFavoritesTreeIndentationAndStructuredData(t *testing.T) {
 				"l2": []any{map[string]any{"id": "r4", "folderId": "l2", "kind": "note", "targetId": "note-l2"}},
 			},
 		}},
+		"hypercortex.notes.loadIndex": {map[string]any{
+			"version": 2,
+			"notes": map[string]any{
+				"note-root": map[string]any{"id": "note-root", "title": "", "dir": "Notes/2026-12/note-root", "tags": []any{}},
+				"note-l2":   map[string]any{"id": "note-l2", "title": "", "dir": "Notes/2026-12/note-l2", "tags": []any{}},
+			},
+		}},
 	})
 	dataDir := setupPortableData(t, m.srv.URL)
 
@@ -816,4 +823,226 @@ func quoteJSON(t *testing.T, value string) string {
 		t.Fatalf("marshal: %v", err)
 	}
 	return string(raw)
+}
+
+// TestFavListProgressiveFlags 覆盖 fav list 的渐进式展开参数：
+// --folder-id 范围、--depth 折叠、--folders-only 骨架、--fields 裁剪、--tag 交集过滤。
+func TestFavListProgressiveFlags(t *testing.T) {
+	favDoc := map[string]any{
+		"version":      1,
+		"rootFolderId": "root",
+		"updatedAtMs":  3000,
+		"folders": map[string]any{
+			"root":   map[string]any{"id": "root", "title": "根目录"},
+			"design": map[string]any{"id": "design", "title": "设计"},
+			"todo":   map[string]any{"id": "todo", "title": "待办"},
+		},
+		"refsByFolderId": map[string]any{
+			"root": []any{
+				map[string]any{"id": "r1", "folderId": "root", "kind": "folder", "targetId": "design"},
+				map[string]any{"id": "r2", "folderId": "root", "kind": "folder", "targetId": "todo"},
+			},
+			"design": []any{
+				map[string]any{"id": "r3", "folderId": "design", "kind": "note", "targetId": "note-a"},
+				map[string]any{"id": "r4", "folderId": "design", "kind": "asset", "targetId": "a.png"},
+			},
+			"todo": []any{map[string]any{"id": "r5", "folderId": "todo", "kind": "note", "targetId": "note-b"}},
+		},
+	}
+	index := map[string]any{
+		"version": 2,
+		"notes": map[string]any{
+			"note-a": map[string]any{"id": "note-a", "title": "设计甲", "description": "甲简介", "tags": []any{"设计"}, "dir": "Notes/2026-12/note-a"},
+			"note-b": map[string]any{"id": "note-b", "title": "待办乙", "description": "乙简介", "tags": []any{"待办"}, "dir": "Notes/2026-12/note-b"},
+		},
+	}
+	m := newMockServer(t, map[string][]any{
+		"hypercortex.favorites.tryLoad": {favDoc, favDoc, favDoc, favDoc, favDoc, favDoc},
+		"hypercortex.notes.loadIndex":   {index, index, index, index, index, index},
+	})
+	dataDir := setupPortableData(t, m.srv.URL)
+	base := func(args ...string) []string {
+		return append([]string{"--data-dir", dataDir, "-r", "notes", "--json", "fav", "list"}, args...)
+	}
+
+	// 1. --depth 1：直接子项展开，子夹折叠并标注计数。
+	code, stdout, errOut := runCLI(base("--depth", "1"), "")
+	if code != 0 {
+		t.Fatalf("depth => code=%d err=%q", code, errOut)
+	}
+	parsed := jsonOutput(t, stdout)
+	if !strings.Contains(parsed.Content, "- 收藏夹：设计（design）（已折叠：0 子夹，1 篇笔记，1 个附件）") {
+		t.Fatalf("content = %q", parsed.Content)
+	}
+	data := jsonDataField(t, stdout)
+	if data["updatedAtMs"] != float64(3000) {
+		t.Fatalf("top-level updatedAtMs must stay 3000: %#v", data["updatedAtMs"])
+	}
+	if folded, _ := data["foldedFolders"].(map[string]any); folded["design"] == nil {
+		t.Fatalf("data.foldedFolders = %#v", folded)
+	}
+
+	// 2. --folders-only：只列骨架并附直属 / 递归计数，且无标签时不拉索引。
+	code, stdout, errOut = runCLI(base("--folders-only"), "")
+	if code != 0 {
+		t.Fatalf("folders-only => code=%d err=%q", code, errOut)
+	}
+	parsed = jsonOutput(t, stdout)
+	for _, fragment := range []string{
+		"### 根目录（root）（直属 0 篇，共 2 篇；直属 2 夹，共 2 夹）",
+		"- 收藏夹：设计（design）（直属 1 篇，共 1 篇；直属 0 夹，共 0 夹）",
+	} {
+		if !strings.Contains(parsed.Content, fragment) {
+			t.Fatalf("content missing %q: %q", fragment, parsed.Content)
+		}
+	}
+	if strings.Contains(parsed.Content, "笔记：") || strings.Contains(parsed.Content, "附件：") {
+		t.Fatalf("folders-only must hide notes/assets: %q", parsed.Content)
+	}
+
+	// 3. --fields title：极简纯标题树（无 id / 标签 / 简介 / 说明）。
+	code, stdout, errOut = runCLI(base("--fields", "title"), "")
+	if code != 0 {
+		t.Fatalf("fields title => code=%d err=%q", code, errOut)
+	}
+	parsed = jsonOutput(t, stdout)
+	if !strings.Contains(parsed.Content, "### 根目录\n") || strings.Contains(parsed.Content, "（root）") || strings.Contains(parsed.Content, "note-a") {
+		t.Fatalf("content = %q", parsed.Content)
+	}
+
+	// 4. 非法字段：退出码 2，列出合法字段清单，且不发 RPC。
+	code, stdout, _ = runCLI(base("--fields", "title,bogus"), "")
+	if code != ExitUsage {
+		t.Fatalf("invalid fields => code=%d stdout=%q", code, stdout)
+	}
+	parsed = jsonOutput(t, stdout)
+	if parsed.Metadata["code"] != "INVALID_ARGUMENT" {
+		t.Fatalf("metadata = %#v", parsed.Metadata)
+	}
+	for _, field := range []string{"title", "id", "tags", "desc", "folder-desc"} {
+		if !strings.Contains(parsed.Error, field) {
+			t.Fatalf("error must list legal field %q: %q", field, parsed.Error)
+		}
+	}
+
+	// 5. 多个 --tag（重复传参）：AND 交集，只保留匹配笔记与祖先路径。
+	code, stdout, errOut = runCLI(base("--tag", "设计", "--tag", "待办"), "")
+	if code != 0 {
+		t.Fatalf("tags => code=%d err=%q", code, errOut)
+	}
+	parsed = jsonOutput(t, stdout)
+	if strings.Contains(parsed.Content, "设计甲") || strings.Contains(parsed.Content, "待办乙") {
+		t.Fatalf("AND intersection requires both tags: %q", parsed.Content)
+	}
+	if !strings.Contains(parsed.Content, "### 根目录（root）") {
+		t.Fatalf("root must stay visible: %q", parsed.Content)
+	}
+
+	// 6. 逗号分隔的 --fields 与 --tag。
+	code, stdout, errOut = runCLI(base("--fields", "title,id,tags,desc,folder-desc", "--tag", "设计"), "")
+	if code != 0 {
+		t.Fatalf("full fields => code=%d err=%q", code, errOut)
+	}
+	parsed = jsonOutput(t, stdout)
+	if !strings.Contains(parsed.Content, "标签：设计") || !strings.Contains(parsed.Content, "简介：甲简介") || strings.Contains(parsed.Content, "待办乙") {
+		t.Fatalf("content = %q", parsed.Content)
+	}
+	data = jsonDataField(t, stdout)
+	if notes, _ := data["notesById"].(map[string]any); len(notes) != 1 || notes["note-a"] == nil {
+		t.Fatalf("notesById must only contain visible notes: %#v", notes)
+	}
+	if folders, _ := data["folders"].(map[string]any); len(folders) != 2 || folders["todo"] != nil {
+		t.Fatalf("folders must be pruned to visible scope: %#v", folders)
+	}
+}
+
+// TestFavListFolderIDAndDepthValidation 覆盖起始收藏夹与深度参数校验。
+func TestFavListFolderIDAndDepthValidation(t *testing.T) {
+	favDoc := map[string]any{
+		"version":        1,
+		"rootFolderId":   "root",
+		"updatedAtMs":    3000,
+		"folders":        map[string]any{"root": map[string]any{"id": "root", "title": "根目录"}},
+		"refsByFolderId": map[string]any{"root": []any{}},
+	}
+	m := newMockServer(t, map[string][]any{
+		"hypercortex.favorites.tryLoad": {favDoc, favDoc},
+		"hypercortex.notes.loadIndex":   {map[string]any{"version": 2, "notes": map[string]any{}}, map[string]any{"version": 2, "notes": map[string]any{}}},
+	})
+	dataDir := setupPortableData(t, m.srv.URL)
+	base := func(args ...string) []string {
+		return append([]string{"--data-dir", dataDir, "-r", "notes", "--json", "fav", "list"}, args...)
+	}
+
+	code, stdout, _ := runCLI(base("--folder-id", "ghost"), "")
+	if code != ExitNotFound {
+		t.Fatalf("unknown folder => code=%d stdout=%q", code, stdout)
+	}
+	parsed := jsonOutput(t, stdout)
+	if parsed.Metadata["code"] != "FOLDER_NOT_FOUND" {
+		t.Fatalf("metadata = %#v", parsed.Metadata)
+	}
+
+	// 负深度在本地快速失败，不发任何 RPC。
+	before := len(m.calls)
+	code, stdout, _ = runCLI(base("--depth", "-1"), "")
+	if code != ExitUsage {
+		t.Fatalf("negative depth => code=%d stdout=%q", code, stdout)
+	}
+	parsed = jsonOutput(t, stdout)
+	if parsed.Metadata["code"] != "INVALID_ARGUMENT" {
+		t.Fatalf("metadata = %#v", parsed.Metadata)
+	}
+	if len(m.calls) != before {
+		t.Fatalf("invalid depth must fail before RPC, calls=%#v", m.calls[before:])
+	}
+}
+
+// TestFavListFoldersOnlyDepthCombination 验证骨架 + 深度组合：折叠摘要与计数同括号，且不含附件。
+func TestFavListFoldersOnlyDepthCombination(t *testing.T) {
+	favDoc := map[string]any{
+		"version":      1,
+		"rootFolderId": "root",
+		"updatedAtMs":  3000,
+		"folders": map[string]any{
+			"root":   map[string]any{"id": "root", "title": "根目录"},
+			"design": map[string]any{"id": "design", "title": "设计"},
+		},
+		"refsByFolderId": map[string]any{
+			"root": []any{
+				map[string]any{"id": "r1", "folderId": "root", "kind": "folder", "targetId": "design"},
+				map[string]any{"id": "r2", "folderId": "root", "kind": "asset", "targetId": "a.png"},
+			},
+			"design": []any{map[string]any{"id": "r3", "folderId": "design", "kind": "note", "targetId": "note-a"}},
+		},
+	}
+	m := newMockServer(t, map[string][]any{"hypercortex.favorites.tryLoad": {favDoc}})
+	dataDir := setupPortableData(t, m.srv.URL)
+
+	code, stdout, errOut := runCLI([]string{"--data-dir", dataDir, "-r", "notes", "--json", "fav", "list", "--folders-only", "--depth", "1"}, "")
+	if code != 0 {
+		t.Fatalf("code=%d err=%q", code, errOut)
+	}
+	parsed := jsonOutput(t, stdout)
+	if !strings.Contains(parsed.Content, "- 收藏夹：设计（design）（直属 1 篇，共 1 篇；直属 0 夹，共 0 夹；已折叠）") {
+		t.Fatalf("content = %q", parsed.Content)
+	}
+	for _, fragment := range []string{"个附件", "已折叠："} {
+		if strings.Contains(parsed.Content, fragment) {
+			t.Fatalf("content must not contain %q: %q", fragment, parsed.Content)
+		}
+	}
+}
+
+// TestExecListFavoritesFieldsSchemaDocumentsEnum 验证 exec 动作 schema 的 fields 说明包含 fav 字段枚举。
+func TestExecListFavoritesFieldsSchemaDocumentsEnum(t *testing.T) {
+	code, stdout, errOut := runCLI([]string{"exec", "list_favorites", "--help"}, "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("code=%d err=%q", code, errOut)
+	}
+	for _, fragment := range []string{"list_favorites 枚举 title|id|tags|desc|folder-desc", "folderId", "depth", "foldersOnly"} {
+		if !strings.Contains(stdout, fragment) {
+			t.Fatalf("help missing %q: %q", fragment, stdout)
+		}
+	}
 }

@@ -150,7 +150,7 @@ func (svc *service) createNote(scope string, raw json.RawMessage) (any, error) {
 	if err := svc.writeJSON(scope, filepath.ToSlash(filepath.Join(desiredDir, manifestFile)), manifest); err != nil {
 		return nil, err
 	}
-	meta := noteMeta{ID: manifest.ID, Title: manifest.Title, Description: manifest.Description, Dir: desiredDir, CreatedAtMs: manifest.CreatedAtMs, UpdatedAtMs: manifest.UpdatedAtMs, Icon: manifest.Icon}
+	meta := noteMeta{ID: manifest.ID, Title: manifest.Title, Description: manifest.Description, Tags: manifest.Tags, Dir: desiredDir, CreatedAtMs: manifest.CreatedAtMs, UpdatedAtMs: manifest.UpdatedAtMs, Icon: manifest.Icon}
 	if err := svc.upsertNoteMeta(scope, meta); err != nil {
 		return nil, err
 	}
@@ -185,7 +185,7 @@ func (svc *service) upsertNoteMeta(scope string, meta noteMeta) error {
 	if idx.Notes == nil {
 		idx.Notes = map[string]noteMeta{}
 	}
-	idx.Notes[meta.ID] = meta
+	idx.Notes[meta.ID] = normalizeNoteMeta(meta)
 	return svc.writeJSON(scope, indexFile, idx)
 }
 

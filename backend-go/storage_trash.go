@@ -334,9 +334,9 @@ func (svc *service) restoreTrashItem(scope string, raw json.RawMessage) (any, er
 	if err != nil {
 		return nil, err
 	}
-	meta := noteMeta{ID: manifest.ID, Title: manifest.Title, Description: manifest.Description, Dir: filepath.ToSlash(desired), CreatedAtMs: manifest.CreatedAtMs, UpdatedAtMs: manifest.UpdatedAtMs, Icon: manifest.Icon}
+	meta := noteMeta{ID: manifest.ID, Title: manifest.Title, Description: manifest.Description, Tags: manifest.Tags, Dir: filepath.ToSlash(desired), CreatedAtMs: manifest.CreatedAtMs, UpdatedAtMs: manifest.UpdatedAtMs, Icon: manifest.Icon}
 	idx, _ := svc.loadNoteIndex(scope)
-	idx.Notes[meta.ID] = meta
+	idx.Notes[meta.ID] = normalizeNoteMeta(meta)
 	if path, err := svc.resolvePath(scope, indexFile); err == nil {
 		_ = writeJSONFile(path, idx)
 	}

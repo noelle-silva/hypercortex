@@ -1198,7 +1198,7 @@ func TestActionParamNamesExposesDeclaredArguments(t *testing.T) {
 	if _, ok := ActionParamNames("bogus_action"); ok {
 		t.Fatal("unknown action must report false")
 	}
-	if names, ok := ActionParamNames("list_favorites"); !ok || len(names) != 0 {
+	if names, ok := ActionParamNames("list_favorites"); !ok || strings.Join(names, ",") != "folderId,depth,foldersOnly,fields,tags" {
 		t.Fatalf("list_favorites params = %v, %v", names, ok)
 	}
 }

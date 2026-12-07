@@ -854,6 +854,12 @@ func TestExecuteListFavoritesRendersTree(t *testing.T) {
 			"folders":        map[string]any{"root": map[string]any{"id": "root", "title": "根目录"}, "child": map[string]any{"id": "child", "title": "子夹", "description": "子夹说明"}},
 			"refsByFolderId": map[string]any{"root": []any{map[string]any{"id": "r1", "folderId": "root", "kind": "folder", "targetId": "child"}, map[string]any{"id": "r2", "folderId": "root", "kind": "note", "targetId": "note-1"}}, "child": []any{map[string]any{"id": "r3", "folderId": "child", "kind": "asset", "targetId": "a.png"}}},
 		}},
+		"hypercortex.notes.loadIndex": {map[string]any{
+			"version": 2,
+			"notes": map[string]any{
+				"note-1": map[string]any{"id": "note-1", "title": "", "dir": "Notes/2026-09/note-1", "tags": []any{}},
+			},
+		}},
 	})
 	f.setRepos(twoReposJSON(f.server.URL))
 

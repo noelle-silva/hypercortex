@@ -20,18 +20,7 @@ func runFavoritesGroup(ctx context.Context, args []string, ioStreams IO) int {
 	}
 	switch strings.ToLower(sub) {
 	case "list":
-		pf, err := parseFlags(rest, nil)
-		if err != nil {
-			return writeCLIError(ioStreams, hypcore.ActionListFavorites, "", hasFlag(rest, "--json", ""), err)
-		}
-		if pf.flagBool("help") {
-			printFavListHelp(ioStreams.Stdout)
-			return 0
-		}
-		if len(pf.position) > 0 {
-			return writeCLIError(ioStreams, hypcore.ActionListFavorites, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("unexpected positional argument: %s", pf.position[0]))
-		}
-		return executeAction(ctx, ioStreams, hypcore.ActionListFavorites, pf, map[string]any{})
+		return runFavList(ctx, rest, ioStreams)
 	case "create-folder":
 		return runFavCreateFolder(ctx, rest, ioStreams)
 	case "update-folder":
@@ -45,6 +34,50 @@ func runFavoritesGroup(ctx context.Context, args []string, ioStreams IO) int {
 	default:
 		return runUnknownSubcommand(ioStreams, "fav", sub, rest)
 	}
+}
+
+// runFavList 查看收藏夹树：范围 / 深度 / 骨架 / 字段 / 标签过滤彼此正交，
+// 无参数调用保持完整全量输出。
+func runFavList(ctx context.Context, args []string, ioStreams IO) int {
+	specs := []flagSpec{
+		{name: "folder-id", kind: flagString},
+		{name: "depth", kind: flagString},
+		{name: "folders-only", kind: flagBool},
+		{name: "fields", kind: flagRepeatable},
+		{name: "tag", kind: flagRepeatable},
+	}
+	pf, err := parseFlags(args, specs)
+	if err != nil {
+		return writeCLIError(ioStreams, hypcore.ActionListFavorites, "", hasFlag(args, "--json", ""), err)
+	}
+	if pf.flagBool("help") {
+		printFavListHelp(ioStreams.Stdout)
+		return 0
+	}
+	if len(pf.position) > 0 {
+		return writeCLIError(ioStreams, hypcore.ActionListFavorites, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("unexpected positional argument: %s", pf.position[0]))
+	}
+	arguments := map[string]any{}
+	if pf.has("folder-id") {
+		arguments["folderId"] = pf.str("folder-id")
+	}
+	if pf.has("depth") {
+		v, err := pf.intVal("depth")
+		if err != nil {
+			return writeCLIError(ioStreams, hypcore.ActionListFavorites, pf.str("repo"), pf.flagBool("json"), err)
+		}
+		arguments["depth"] = v
+	}
+	if pf.has("folders-only") {
+		arguments["foldersOnly"] = pf.flagBool("folders-only")
+	}
+	if pf.has("fields") {
+		arguments["fields"] = splitRepeatableList(pf.list("fields"))
+	}
+	if pf.has("tag") {
+		arguments["tags"] = splitRepeatableList(pf.list("tag"))
+	}
+	return executeAction(ctx, ioStreams, hypcore.ActionListFavorites, pf, arguments)
 }
 
 func runFavCreateFolder(ctx context.Context, args []string, ioStreams IO) int {
@@ -219,7 +252,7 @@ func printFavoritesHelp(w io.Writer) {
 	fmt.Fprint(w, `hyp fav - 收藏夹与收藏条目管理（别名：favorite / favorites）
 
 用法:
-  hyp fav list
+  hyp fav list [--folder-id ID] [--depth N] [--folders-only] [--fields 列表] [--tag 标签 ...]
   hyp fav create-folder --title <T> [--folder-description D] [--folder-id PARENT] [--expected-version V]
   hyp fav update-folder --folder-id <ID> [--title T] [--folder-description D] [--expected-version V]
   hyp fav add --folder-id <ID> --kind note|asset|folder --target-id <TID> [--expected-version V]
@@ -248,22 +281,41 @@ func printFavoritesHelp(w io.Writer) {
 }
 
 func printFavListHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp fav list - 查看收藏夹树与内容
+	fmt.Fprint(w, `hyp fav list - 查看收藏夹树与内容（渐进式展开）
 
 用法:
-  hyp fav list
+  hyp fav list [--folder-id <ID>] [--depth <N>] [--folders-only] [--fields <列表>] [--tag <标签> ...]
+
+选项:
+  --folder-id <ID>   从指定收藏夹开始列出（缺省为根收藏夹）；不存在报 FOLDER_NOT_FOUND
+  --depth <N>        最大展开层级：0 只看起始夹与折叠摘要，1 展开直接子项并折叠子夹；
+                     缺省不限深度。被折叠的子夹在正文中标注（已折叠：N 子夹，M 篇笔记）
+  --folders-only     仅输出收藏夹骨架（不列笔记明细与附件），每行附带直属 / 递归计数
+  --fields <列表>    自定义字段，合法值：title、id、tags、desc、folder-desc；
+                     缺省 title,id,folder-desc；传 title 即极简纯标题树
+                     （逗号 / 全角逗号 / 顿号分隔，也可重复传参）
+  --tag <标签>       按标签过滤笔记；多个 --tag 为 AND 交集（须同时包含全部标签），
+                     仅保留匹配笔记及其祖先父夹路径；过滤下隐藏附件项
 
 输出:
   正文按深度优先渲染收藏夹树：根为 "### 标题（id）"，每层子条目严格比所属收藏夹
   多缩进两个空格（子收藏夹、笔记、附件同规则），层级只由缩进决定。
-  --json 的 metadata.data 为完整结构化树：
-    {version, rootFolderId, updatedAtMs, folders, refsByFolderId}
+  收藏指向已删除 / 不存在的笔记时显式标注「[缺失]」。
+  --json 的 data 为结构化树：
+    {version, rootFolderId, updatedAtMs, folders, refsByFolderId, notesById, folderStats}
   其中 folders 以收藏夹 id 为键，refsByFolderId 以收藏夹 id 为键保存条目数组
-  （每项含 id / folderId / kind / targetId / createdAtMs / updatedAtMs），
-  可直接据此还原真实层级，无需解析正文缩进。
+  （每项含 id / folderId / kind / targetId / createdAtMs / updatedAtMs）。
+  notesById 给出可见笔记的元数据（每项必含 exists，按 --fields 裁剪 title/description/tags）；
+  folderStats 给出每个可见夹的直属 / 递归计数；notesById 与 refsByFolderId 会随
+  --folder-id / --depth / --tag / --folders-only 裁剪到本次实际可见范围，
+  顶层 updatedAtMs 始终是整棵收藏夹树的乐观锁版本（写操作用它做 --expected-version）。
+  发生 --max-output-chars 截断时，正文末尾会提示用 --depth / --folders-only / --folder-id 缩小范围。
 
 示例:
   hyp fav list --repo notes
+  hyp fav list --repo notes --depth 1
+  hyp fav list --repo notes --fields title
+  hyp fav list --repo notes --tag 设计 --tag 待办 --folders-only
 `)
 }
 
