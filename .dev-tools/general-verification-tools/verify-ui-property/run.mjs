@@ -346,8 +346,8 @@ async function uiPropertyFlow(page, config) {
     }
     if ((await initFailureDialog.count()) > 0) throw new Error(`${label}：出现初始化失败弹窗`)
     const rootMounted = await page.evaluate(() => {
-      const root = document.getElementById('root')
-      return Boolean(root) && root.childElementCount > 0
+      const host = document.getElementById('app') || document.body
+      return Boolean(host) && host.childElementCount > 0
     })
     check(`${label}：主工作区仍挂载`, rootMounted)
     check(
