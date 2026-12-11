@@ -4,7 +4,6 @@ import { buildNotePlaceholderForCopy } from '../notePlaceholder'
 import type { HyperCortexGateway } from '../gateway'
 import type { NoteMeta, VaultScope } from '../core'
 import type { HyperCortexNoteManifestV1 } from '../noteSchema'
-import type { HyperCortexNoteFaceManifestV2 } from '../noteFaces'
 import type { FaceContentStore } from '../facePlugins'
 import type { HyperCortexFavoritesDocV1 } from '../favorites'
 import type { NoteFaceId } from './note-detail/noteDetailTools'
@@ -22,7 +21,6 @@ export type UseNoteDetailToolbarInput = {
   saving: boolean
   deleting: 'note' | 'face' | ''
   setDeleting: React.Dispatch<React.SetStateAction<'note' | 'face' | ''>>
-  faceManifests: Record<string, HyperCortexNoteFaceManifestV2>
   editTitle: string
   favoritesDoc?: HyperCortexFavoritesDocV1 | null
   onFavoriteSaved?: (doc: HyperCortexFavoritesDocV1) => void
@@ -83,7 +81,6 @@ export function useNoteDetailToolbar(input: UseNoteDetailToolbarInput): NoteDeta
     saving,
     deleting,
     setDeleting,
-    faceManifests,
     editTitle,
     favoritesDoc,
     onFavoriteSaved,

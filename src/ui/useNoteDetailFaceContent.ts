@@ -67,14 +67,6 @@ export type NoteDetailFaceContent = {
   facesDirty: boolean
   /** 面设置补丁：会话态立即生效；已落盘的面立即持久化，本会话新增的面随保存一并落盘。 */
   updateFaceSettings: (patch: Record<string, unknown | null>) => Promise<void>
-  buildSessionSnapshot: (input: {
-    baseFields: NoteBaseFields
-    manifest: HyperCortexNoteManifestV1
-    title: string
-    description: string
-    tags: string[]
-    updatedAtMs: number
-  }) => NoteDetailSnapshotV1
   saveSessionToDisk: (mode: 'current' | 'all', opts?: { expectedVersion?: number }) => Promise<boolean>
   handleSave: () => Promise<boolean>
   handleSaveAllFaces: () => Promise<boolean>
@@ -378,7 +370,6 @@ export function useNoteDetailFaceContent(input: UseNoteDetailFaceContentInput): 
     faceDirtyVersion,
     facesDirty,
     updateFaceSettings,
-    buildSessionSnapshot,
     saveSessionToDisk,
     handleSave,
     handleSaveAllFaces,

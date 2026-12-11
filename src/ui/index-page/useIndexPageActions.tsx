@@ -19,12 +19,6 @@ import { useFavoritesEntityActions } from '../useFavoritesEntityActions'
 import { folderTitle } from './helpers'
 import type { AddKind, AddMode } from './types'
 
-type CardMenuTarget =
-  | { kind: 'folder'; ref: FavoriteItemRef; folderId: string; title: string; description: string }
-  | { kind: 'note'; ref: FavoriteItemRef; note: NoteMeta }
-  | { kind: 'asset'; ref: FavoriteItemRef; asset: AssetEntry }
-  | { kind: 'stale'; ref: FavoriteItemRef }
-
 type VoidMenuEntries = ContextMenuAction[]
 
 type Options = {

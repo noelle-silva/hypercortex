@@ -7,7 +7,6 @@ import type { ResizeDraft, ResizeHandleDirection } from './types'
 type Options = {
   refs: FavoriteItemRef[]
   doc: HyperCortexFavoritesDocV1
-  currentFolderId: string
   onDocChange: (doc: HyperCortexFavoritesDocV1) => void
 }
 
@@ -40,7 +39,7 @@ function buildResizePatch(layout: GridLayout, direction: ResizeHandleDirection, 
 }
 
 export function useIndexLayoutEditor(opts: Options) {
-  const { refs, doc, currentFolderId, onDocChange } = opts
+  const { refs, doc, onDocChange } = opts
   const gridRef = React.useRef<HTMLDivElement | null>(null)
   const [draggingRefId, setDraggingRefId] = React.useState<string | null>(null)
   const [resizeDraft, setResizeDraft] = React.useState<ResizeDraft | null>(null)

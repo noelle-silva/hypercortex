@@ -90,7 +90,7 @@ function replaceAssetsInPlainText(input: string, acc: PreprocessedAsset[]) {
   // 支持两种语法：
   // 1) {{asset:ref}} / {{asset:ref|displayName|width}}
   // 2) {{asset:ref||width}}（UI 当前默认生成这种“只带宽度”的格式）
-  const assetPattern = /\{\{asset:([^\}\n]+?)\}\}/g
+  const assetPattern = /\{\{asset:([^}\n]+?)\}\}/g
   return String(input || '').replace(assetPattern, (_m, bodyRaw) => {
     const body = String(bodyRaw || '').trim()
     if (!body) return ''
@@ -269,7 +269,7 @@ function replaceMathInPlainText(input: string, acc: PreprocessedMath[]) {
   // inline: \( ... \)
   s = s.replace(/\\\(\s*([\s\S]*?)\s*\\\)/g, (_m, tex) => stash(String(tex || '').trim(), false))
   // inline: $...$（防误判：必须像"公式"）
-  s = s.replace(/\$([^\$\n]+?)\$/g, (m, tex) => {
+  s = s.replace(/\$([^$\n]+?)\$/g, (m, tex) => {
     const t = String(tex || '').trim()
     if (!t) return m
     if (!/[A-Za-z\\]|[_^]/.test(t)) return m

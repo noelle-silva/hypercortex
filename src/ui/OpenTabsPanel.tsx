@@ -73,7 +73,6 @@ export type OpenTabsPanelProps = {
   workspaces: { id: string; title: string }[]
   activeWorkspaceId: string
   tabGroups: HyperCortexTabGroupV1[]
-  tabGroupByTabKey: Record<string, string>
   onToggleTabsCollapsed: () => void
   onToggleTabsMode: () => void
   onCreateDraftNote: () => void
@@ -90,8 +89,6 @@ export type OpenTabsPanelProps = {
   /** 笔记/附件条目右键：接入与收藏夹侧栏同源的实体操作菜单。 */
   onNoteContextMenu?: (event: React.MouseEvent, note: NoteMeta) => void
   onAssetContextMenu?: (event: React.MouseEvent, asset: AssetEntry) => void
-  onAssignTabToGroup: (tabKey: string, groupId: string) => void
-  onUnassignTabFromGroup: (tabKey: string) => void
   onToggleGroupCollapsed: (groupId: string) => void
   onRenameGroup: (groupId: string, title: string) => void
   onSetGroupColor: (groupId: string, color: string) => void
@@ -124,7 +121,6 @@ export function OpenTabsPanel(props: OpenTabsPanelProps) {
     workspaces,
     activeWorkspaceId,
     tabGroups,
-    tabGroupByTabKey,
     onToggleTabsCollapsed,
     onToggleTabsMode,
     onCreateDraftNote,
@@ -140,8 +136,6 @@ export function OpenTabsPanel(props: OpenTabsPanelProps) {
     onCloseAssetTab,
     onNoteContextMenu,
     onAssetContextMenu,
-    onAssignTabToGroup,
-    onUnassignTabFromGroup,
     onToggleGroupCollapsed,
     onRenameGroup,
     onSetGroupColor,
@@ -298,7 +292,6 @@ export function OpenTabsPanel(props: OpenTabsPanelProps) {
 
   const sortableActive = React.useMemo(() => parseSortableId(sortableActiveId), [sortableActiveId])
   const canDropSortableTab = sortableActive?.kind === 'tab'
-  const canDropSortableGroup = sortableActive?.kind === 'group'
 
   const renderGroupSection = useOpenTabsPanelGroupSection({
     showTitle,
