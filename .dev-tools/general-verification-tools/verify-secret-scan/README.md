@@ -29,6 +29,7 @@ node .dev-tools/general-verification-tools/verify-secret-scan/run.mjs --mode git
 
 - 扫描前校验目标根的 `fw-app.json`（项目声明）与 `.gitleaks.toml`（启用默认规则集）；
 - 始终携带 `--config`、`--no-banner`、`--redact`，报告以 JSON 输出到 stdout，发现泄露时输出已脱敏；
+- `git` 模式固定携带 `--log-opts=--all`，覆盖所有分支与标签的历史，而非仅当前分支 `HEAD`；
 - 退出码：全部通过 `0`，发现泄露 `1`，参数或环境错误 `2`；
 - 单测：`node --test ".dev-tools/general-verification-tools/verify-secret-scan/**/*.test.mjs"`，其中包含运行期拼接陷阱凭据的真实 gitleaks 拦截与脱敏反证。
 

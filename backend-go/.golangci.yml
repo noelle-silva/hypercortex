@@ -9,6 +9,7 @@ linters:
     - unused
     - ineffassign
     - bodyclose
+    - depguard
     - nilerr
     - errorlint
     - unconvert
@@ -35,6 +36,32 @@ linters:
       forbid:
         - pattern: '^time\.Sleep$'
           msg: "禁用 time.Sleep：请改用事件通知、状态流转或可取消的 context + time.NewTimer"
+    depguard:
+      rules:
+        faceplugins-html-isolation:
+          files:
+            - '**/faceplugins/html/**'
+          deny:
+            - pkg: fast-window-hypercortex-backend/faceplugins/markdown
+              desc: "面插件之间禁止直接互引：公共能力请经由 faceplugin 公开契约包协作"
+            - pkg: fast-window-hypercortex-backend/faceplugins/mindmap
+              desc: "面插件之间禁止直接互引：公共能力请经由 faceplugin 公开契约包协作"
+        faceplugins-markdown-isolation:
+          files:
+            - '**/faceplugins/markdown/**'
+          deny:
+            - pkg: fast-window-hypercortex-backend/faceplugins/html
+              desc: "面插件之间禁止直接互引：公共能力请经由 faceplugin 公开契约包协作"
+            - pkg: fast-window-hypercortex-backend/faceplugins/mindmap
+              desc: "面插件之间禁止直接互引：公共能力请经由 faceplugin 公开契约包协作"
+        faceplugins-mindmap-isolation:
+          files:
+            - '**/faceplugins/mindmap/**'
+          deny:
+            - pkg: fast-window-hypercortex-backend/faceplugins/html
+              desc: "面插件之间禁止直接互引：公共能力请经由 faceplugin 公开契约包协作"
+            - pkg: fast-window-hypercortex-backend/faceplugins/markdown
+              desc: "面插件之间禁止直接互引：公共能力请经由 faceplugin 公开契约包协作"
   exclusions:
     rules:
       - path: '(_test\.go|/testdata/|\\testdata\\)'

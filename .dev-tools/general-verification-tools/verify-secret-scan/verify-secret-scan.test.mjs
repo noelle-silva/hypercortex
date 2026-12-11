@@ -118,9 +118,11 @@ test('buildScanArgs：始终携带配置与脱敏参数', () => {
 
   const stagedArgs = buildScanArgs('staged', { configPath, root })
   assert.deepEqual(stagedArgs.slice(0, 4), ['git', '--staged', '--config', configPath])
+  assert.ok(!stagedArgs.includes('--log-opts=--all'))
 
   const gitArgs = buildScanArgs('git', { configPath, root })
   assert.equal(gitArgs[0], 'git')
+  assert.ok(gitArgs.includes('--log-opts=--all'), 'git 模式必须覆盖全部分支与标签历史')
   assert.ok(!gitArgs.includes('--staged'))
 
   assert.throws(() => buildScanArgs('all', { configPath, root }), /不支持的扫描模式/)

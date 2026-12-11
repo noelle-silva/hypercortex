@@ -134,14 +134,19 @@ const BOTH_HISTORY_FILES = USE_EFFECT_HISTORY_FILES.filter((file) => TIMER_HISTO
 const USE_EFFECT_ONLY_FILES = USE_EFFECT_HISTORY_FILES.filter((file) => !TIMER_HISTORY_FILES.includes(file))
 const TIMER_ONLY_FILES = TIMER_HISTORY_FILES.filter((file) => !USE_EFFECT_HISTORY_FILES.includes(file))
 
-const USE_EFFECT_MESSAGE = '禁止新增 useEffect：副作用请改用既有运行时钩子或封装后的响应式机制。'
+const USE_EFFECT_MESSAGE =
+  '禁止新增 useEffect：优先改为渲染期派生计算、用 key 重置组件状态、在事件回调中执行副作用；确需订阅外部数据源时使用 useSyncExternalStore，或封装为受控底层适配钩子。'
 const TIMER_MESSAGE = '禁止新增原生定时器：请使用既有调度/节流封装，避免散落的 setTimeout / setInterval / requestAnimationFrame / requestIdleCallback。'
 
-// 精确到调用表达式的选择器：裸调用与成员调用（如 React.useEffect / window.setTimeout）都会命中，
-// 但不会误伤 `import * as React from 'react'` 之类的导入语句。
+// 调用层与导入层双重拦截：裸调用、成员调用（如 React.useEffect / window.setTimeout）与具名导入都会命中；
+// 不使用 no-restricted-imports 的 importNames，以免误伤 `import * as React from 'react'` 之类的命名空间导入。
 const USE_EFFECT_SELECTORS = [
   { selector: "CallExpression[callee.name='useEffect']", message: USE_EFFECT_MESSAGE },
   { selector: "CallExpression[callee.property.name='useEffect']", message: USE_EFFECT_MESSAGE },
+  {
+    selector: "ImportDeclaration[source.value='react'] > ImportSpecifier[imported.name='useEffect']",
+    message: USE_EFFECT_MESSAGE,
+  },
 ]
 const TIMER_SELECTORS = ['setTimeout', 'setInterval', 'requestAnimationFrame', 'requestIdleCallback'].flatMap(
   (name) => [
@@ -149,6 +154,47 @@ const TIMER_SELECTORS = ['setTimeout', 'setInterval', 'requestAnimationFrame', '
     { selector: `CallExpression[callee.property.name='${name}']`, message: TIMER_MESSAGE },
   ],
 )
+
+const TAURI_IMPORT_PATTERN = {
+  group: ['@tauri-apps/*'],
+  message: '受控适配隔离：仅允许在既有受控适配文件中直接导入 @tauri-apps/*。',
+}
+
+// 内建面插件导入隔离：同级面插件之间禁止互引，共享能力下沉到共享契约或宿主公共层。
+const FACE_PLUGIN_IDS = ['html', 'markdown', 'mindmap']
+const FACE_PLUGIN_RELATIVE_PREFIXES = ['..', '../..', '../../..']
+
+function buildSiblingImportPattern(pluginId, siblingId) {
+  const group = [
+    ...FACE_PLUGIN_RELATIVE_PREFIXES.flatMap((prefix) => [
+      `${prefix}/${siblingId}`,
+      `${prefix}/${siblingId}/*`,
+    ]),
+    `**/facePlugins/${siblingId}`,
+    `**/facePlugins/${siblingId}/**`,
+  ]
+  return {
+    group,
+    message: `面插件导入隔离：禁止 ${pluginId} 面插件直接导入同级 ${siblingId} 面插件；共享能力请下沉到共享契约或宿主公共层。`,
+  }
+}
+
+const FACE_PLUGIN_ISOLATION_CONFIGS = FACE_PLUGIN_IDS.map((pluginId) => ({
+  files: [`src/facePlugins/${pluginId}/**/*.{ts,tsx}`],
+  rules: {
+    'no-restricted-imports': [
+      'error',
+      {
+        patterns: [
+          TAURI_IMPORT_PATTERN,
+          ...FACE_PLUGIN_IDS.filter((siblingId) => siblingId !== pluginId).map((siblingId) =>
+            buildSiblingImportPattern(pluginId, siblingId),
+          ),
+        ],
+      },
+    ],
+  },
+}))
 
 export default tseslint.config(
   {
@@ -187,17 +233,7 @@ export default tseslint.config(
     files: SOURCE_FILES,
     ignores: TEST_FILES,
     rules: {
-      'no-restricted-imports': [
-        'error',
-        {
-          patterns: [
-            {
-              group: ['@tauri-apps/*'],
-              message: '受控适配隔离：仅允许在既有受控适配文件中直接导入 @tauri-apps/*。',
-            },
-          ],
-        },
-      ],
+      'no-restricted-imports': ['error', { patterns: [TAURI_IMPORT_PATTERN] }],
       'no-restricted-syntax': ['error', ...USE_EFFECT_SELECTORS, ...TIMER_SELECTORS],
     },
   },
@@ -207,6 +243,7 @@ export default tseslint.config(
       'no-restricted-imports': 'off',
     },
   },
+  ...FACE_PLUGIN_ISOLATION_CONFIGS,
   {
     files: USE_EFFECT_ONLY_FILES,
     rules: {

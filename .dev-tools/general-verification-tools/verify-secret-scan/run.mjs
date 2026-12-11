@@ -31,6 +31,7 @@ const USAGE = `用法：node run.mjs [选项]
 约定：
   - 扫描前校验仓库根的 fw-app.json 与 .gitleaks.toml；
   - 始终携带 --config、--no-banner、--redact，报告以 JSON 输出到 stdout；
+  - git 模式固定携带 --log-opts=--all，覆盖所有分支与标签的历史；
   - 全部模式通过时退出码为 0，发现泄露为 1，参数或环境错误为 2。`
 
 const VALUE_FLAGS = new Map([
@@ -133,7 +134,7 @@ export function buildScanArgs(mode, { configPath, root }) {
   const common = ['--config', configPath, ...SAFETY_ARGS, ...REPORT_ARGS]
   if (mode === 'dir') return ['dir', ...common, root]
   if (mode === 'staged') return ['git', '--staged', ...common, root]
-  return ['git', ...common, root]
+  return ['git', '--log-opts=--all', ...common, root]
 }
 
 /**

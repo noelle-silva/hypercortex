@@ -20,13 +20,17 @@ pnpm run face:new            # 生成新笔记面脚手架
 
 ## 自动化验证
 
+自动化验证统一由仓根 `eucli-run.json` 声明、经 `eucli-run` 封装串行调用；原子分工与完整动作清单见 [.dev-tools/README.md](../.dev-tools/README.md)。
+
 ```powershell
-go -C backend-go test ./...
-go -C hyp-cli test ./...
-cargo test --manifest-path src-tauri/Cargo.toml
-pnpm run typecheck
-pnpm test
+eucli-run run hypercortex verify-fast    # 静态检查 + 属性测试 + 轻量界面验收
+eucli-run run hypercortex verify-all     # 全量闭环：静态检查、全部单测、界面验收、测试数据与静默实机档
+eucli-run run hypercortex testdata-list  # 列出测试数据生成器的预设与主题
 ```
+
+- 静态检查、密钥扫描、界面验收与测试数据端到端等底层原子：[.dev-tools/general-verification-tools/README.md](../.dev-tools/general-verification-tools/README.md)；
+- 可复现测试数据生成器的生成、叠层与清理：[.dev-tools/eucli-testdata/README.md](../.dev-tools/eucli-testdata/README.md)；
+- 单项测试与构建脚本仍可直接运行，完整命令以 `package.json` 的 `scripts` 及各工具 README 为准。
 
 <!-- edm-dep: package.json @ 2d398a15294e -->
 <!-- edm-dep: fw-app.json @ 17432eb05d6a -->
