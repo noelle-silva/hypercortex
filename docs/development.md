@@ -28,5 +28,5 @@ pnpm run typecheck
 pnpm test
 ```
 
-<!-- edm-dep: package.json @ 58661f8aa6a0 -->
+<!-- edm-dep: package.json @ 2d398a15294e -->
 <!-- edm-dep: fw-app.json @ 17432eb05d6a -->
