@@ -13,6 +13,7 @@
 | [verify-ui-light](verify-ui-light/README.md) | 轻量快检档界面验收：`eucli-inst` 托管真实 Go 后台与 Vite，无头 `playwright-cli` 完成仓库创建与持久化回环 | `node verify-ui-light/run.mjs` |
 | [verify-ui-property](verify-ui-property/README.md) | 界面级随机属性探索：`eucli-inst` 托管真实后台与 Vite，无头 `playwright-cli` 按确定性伪随机序列执行多步加权交互并逐步校验硬不变量，失败留存最小复现信息 | `node verify-ui-property/run.mjs` |
 | [verify-desktop-silent](verify-desktop-silent/README.md) | 完整静默实机档验收：租约内桌面副本、Win32 隐藏窗口硬核验、真机 WebView2 CDP 运行时断言与进程树/端口清零 | `node verify-desktop-silent/run.mjs` |
+| [verify-testdata](verify-testdata/README.md) | 测试数据生成器端到端验收：`eucli-inst` 命名租约、真实侧车 WebSocket RPC 载荷核验、冻结异常样本反证与 `clean` 安全回收 | `node verify-testdata/run.mjs` |
 
 ## `eucli-run` 封装入口
 
@@ -21,9 +22,10 @@
 | 封装 | 串行动作 | 用途 |
 | --- | --- | --- |
 | `verify-static` | `atom-static-lint` → `atom-secret-scan` → `atom-version-check` | 静态检查、密钥扫描与版本一致性 |
-| `verify-unit` | `atom-test-build` → `atom-test-unit` → `atom-test-cli` → `atom-test-go` → `atom-test-rust` → `atom-test-property` → `atom-test-secret-scan` | 构建脚本单测、前端单测、双 Go 模块单测、Rust 单测、属性测试与密钥扫描单测 |
+| `verify-unit` | `atom-test-build` → `atom-test-unit` → `atom-test-cli` → `atom-test-go` → `atom-test-rust` → `atom-test-property` → `atom-test-secret-scan` → `atom-test-testdata` | 构建脚本单测、前端单测、双 Go 模块单测、Rust 单测、属性测试、密钥扫描单测与测试数据生成器单测 |
 | `verify-ui-fast` | `atom-ui-light` → `atom-ui-property` | 轻量快检档界面验收与界面级随机属性探索 |
 | `verify-fast` | `verify-static` → `atom-test-property` → `atom-ui-light` | 静态检查、代码级属性测试与轻量界面验收的快速组合 |
+| `verify-all` | `verify-static` → `verify-unit` → `verify-ui-fast` → `atom-inst-testdata` → `atom-desktop-silent` | 顶层全量闭环：静态检查、全部单测、两档界面验收、测试数据端到端验收与完整静默实机档 |
 
 属性测试与随机探索相关动作：
 
@@ -34,6 +36,12 @@
 
 - `atom-secret-scan`：以仓根 `.gitleaks.toml` 依次执行 `dir`、`staged`、`git` 三种范围的静态密钥扫描（默认 `all`）；
 - `atom-test-secret-scan`：密钥扫描原子的参数解析、三级定位与真实 `gitleaks` 负向反证单测。
+
+测试数据生成器相关动作：
+
+- `testdata-list`：`node .dev-tools/eucli-testdata/cli.mjs list`，列出生成器预设与主题清单；
+- `atom-test-testdata`：并行执行生成器单测与 `verify-testdata` 纯函数单测；
+- `atom-inst-testdata`：`node .dev-tools/general-verification-tools/verify-testdata/run.mjs`，真实 `eucli-inst` 隔离实例端到端验收。
 
 在仓库根运行封装：
 
