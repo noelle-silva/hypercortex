@@ -128,69 +128,87 @@ func parseFlags(args []string, specs []flagSpec) (*parsedFlags, error) {
 			continue
 		}
 		if strings.HasPrefix(arg, "--") && len(arg) > 2 {
-			body := arg[2:]
-			name := body
-			inlineValue := ""
-			hasInline := false
-			if eq := strings.IndexByte(body, '='); eq >= 0 {
-				name = body[:eq]
-				inlineValue = body[eq+1:]
-				hasInline = true
+			next, err := out.parseLongFlag(args, i, byName, known)
+			if err != nil {
+				return nil, err
 			}
-			spec, ok := byName[name]
-			if !ok {
-				// 只在本命令真正接受的标志里找候选，绝不推荐当前位置不可用的标志。
-				return nil, unknownFlagError("--"+name, known)
-			}
-			if spec.kind == flagBool {
-				val := true
-				if hasInline {
-					parsed, err := strconv.ParseBool(strings.TrimSpace(inlineValue))
-					if err != nil {
-						return nil, hypcore.Errorf(hypcore.CodeInvalidArgument, "flag --%s must be a boolean: %q", name, inlineValue)
-					}
-					val = parsed
-				}
-				out.bools[spec.name] = val
-				out.provided[spec.name] = true
-				continue
-			}
-			var val string
-			if hasInline {
-				val = inlineValue
-			} else {
-				if i+1 >= len(args) {
-					return nil, hypcore.Errorf(hypcore.CodeMissingRequiredArgument, "flag --%s requires a value", name)
-				}
-				i++
-				val = args[i]
-			}
-			out.values[spec.name] = append(out.values[spec.name], val)
-			out.provided[spec.name] = true
+			i = next
 			continue
 		}
 		if strings.HasPrefix(arg, "-") && len(arg) == 2 && arg != "-" {
-			short := arg[1:]
-			spec, ok := byShort[short]
-			if !ok {
-				return nil, hypcore.Errorf(hypcore.CodeUnknownFlag, "unknown flag: -%s", short)
+			next, err := out.parseShortFlag(args, i, byShort)
+			if err != nil {
+				return nil, err
 			}
-			if spec.kind == flagBool {
-				out.bools[spec.name] = true
-				out.provided[spec.name] = true
-				continue
-			}
-			if i+1 >= len(args) {
-				return nil, hypcore.Errorf(hypcore.CodeMissingRequiredArgument, "flag -%s requires a value", short)
-			}
-			i++
-			out.values[spec.name] = append(out.values[spec.name], args[i])
-			out.provided[spec.name] = true
+			i = next
 			continue
 		}
 		out.position = append(out.position, arg)
 	}
 	return out, nil
+}
+
+// parseLongFlag 解析单个 --name / --name=value 标志；返回该标志消耗的最后一个参数下标。
+func (out *parsedFlags) parseLongFlag(args []string, index int, byName map[string]flagSpec, known []string) (int, error) {
+	body := args[index][2:]
+	name := body
+	inlineValue := ""
+	hasInline := false
+	if eq := strings.IndexByte(body, '='); eq >= 0 {
+		name = body[:eq]
+		inlineValue = body[eq+1:]
+		hasInline = true
+	}
+	spec, ok := byName[name]
+	if !ok {
+		// 只在本命令真正接受的标志里找候选，绝不推荐当前位置不可用的标志。
+		return index, unknownFlagError("--"+name, known)
+	}
+	if spec.kind == flagBool {
+		val := true
+		if hasInline {
+			parsed, err := strconv.ParseBool(strings.TrimSpace(inlineValue))
+			if err != nil {
+				return index, hypcore.Errorf(hypcore.CodeInvalidArgument, "flag --%s must be a boolean: %q", name, inlineValue)
+			}
+			val = parsed
+		}
+		out.bools[spec.name] = val
+		out.provided[spec.name] = true
+		return index, nil
+	}
+	val := inlineValue
+	if !hasInline {
+		if index+1 >= len(args) {
+			return index, hypcore.Errorf(hypcore.CodeMissingRequiredArgument, "flag --%s requires a value", name)
+		}
+		index++
+		val = args[index]
+	}
+	out.values[spec.name] = append(out.values[spec.name], val)
+	out.provided[spec.name] = true
+	return index, nil
+}
+
+// parseShortFlag 解析单个 -x 标志；返回该标志消耗的最后一个参数下标。
+func (out *parsedFlags) parseShortFlag(args []string, index int, byShort map[string]flagSpec) (int, error) {
+	short := args[index][1:]
+	spec, ok := byShort[short]
+	if !ok {
+		return index, hypcore.Errorf(hypcore.CodeUnknownFlag, "unknown flag: -%s", short)
+	}
+	if spec.kind == flagBool {
+		out.bools[spec.name] = true
+		out.provided[spec.name] = true
+		return index, nil
+	}
+	if index+1 >= len(args) {
+		return index, hypcore.Errorf(hypcore.CodeMissingRequiredArgument, "flag -%s requires a value", short)
+	}
+	index++
+	out.values[spec.name] = append(out.values[spec.name], args[index])
+	out.provided[spec.name] = true
+	return index, nil
 }
 
 // unknownFlagError 构造未知标志错误：在候选名中找编辑距离最近者（阈值 3）或首字母缩写别名，

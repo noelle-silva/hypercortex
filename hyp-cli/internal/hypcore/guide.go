@@ -138,7 +138,7 @@ func (c *rpcClient) getJSON(ctx context.Context, path string) (json.RawMessage, 
 	if err != nil {
 		return nil, c.requestError(err, effectiveTimeout)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxRPCResponseLen))
 	if err != nil {

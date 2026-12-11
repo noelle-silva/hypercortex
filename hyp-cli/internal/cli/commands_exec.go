@@ -364,6 +364,25 @@ func unknownActionError(action string) error {
 
 // runExecCommand 提供按原始动作名直接以 JSON 入参调用引擎全部能力的直通入口，
 // 方便 AI Agent 或脚本按既有 schema 无缝调用；同时提供动作清单与单动作帮助的自省入口。
+// readExecArguments 读取直通执行的 JSON 入参：--input 或 --input-file 文件/标准输入。
+func readExecArguments(pf *parsedFlags, stdin io.Reader) (map[string]any, error) {
+	if !pf.has("input") && !pf.has("input-file") {
+		return map[string]any{}, nil
+	}
+	raw := pf.str("input")
+	if pf.has("input-file") {
+		text, err := readTextFromFileOrStdin(pf.str("input-file"), stdin)
+		if err != nil {
+			return nil, err
+		}
+		raw = text
+	}
+	if strings.TrimSpace(raw) == "" {
+		return map[string]any{}, nil
+	}
+	return decodeJSONObject(raw, "--input")
+}
+
 func runExecCommand(ctx context.Context, args []string, ioStreams IO) int {
 	specs := []flagSpec{
 		{name: "input", kind: flagString},
@@ -391,22 +410,9 @@ func runExecCommand(ctx context.Context, args []string, ioStreams IO) int {
 		return writeCLIError(ioStreams, "exec", pf.str("repo"), pf.flagBool("json"), hypcore.Errorf(hypcore.CodeInvalidArgument, "unexpected positional argument: %s", pf.position[1]))
 	}
 
-	arguments := map[string]any{}
-	if pf.has("input") || pf.has("input-file") {
-		raw := pf.str("input")
-		if pf.has("input-file") {
-			raw, err = readTextFromFileOrStdin(pf.str("input-file"), ioStreams.Stdin)
-			if err != nil {
-				return writeCLIError(ioStreams, "exec", pf.str("repo"), pf.flagBool("json"), err)
-			}
-		}
-		if strings.TrimSpace(raw) != "" {
-			decoded, err := decodeJSONObject(raw, "--input")
-			if err != nil {
-				return writeCLIError(ioStreams, "exec", pf.str("repo"), pf.flagBool("json"), err)
-			}
-			arguments = decoded
-		}
+	arguments, err := readExecArguments(pf, ioStreams.Stdin)
+	if err != nil {
+		return writeCLIError(ioStreams, "exec", pf.str("repo"), pf.flagBool("json"), err)
 	}
 
 	action := ""
@@ -538,7 +544,7 @@ func writeActionList(ioStreams IO, jsonMode bool) int {
 			Data:     summaries,
 		}, true)
 	}
-	fmt.Fprint(ioStreams.Stdout, renderActionList(summaries))
+	writeText(ioStreams.Stdout, renderActionList(summaries))
 	return ExitOK
 }
 
@@ -584,7 +590,7 @@ func writeActionHelp(ioStreams IO, action string, jsonMode bool) int {
 			Data:     summary,
 		}, true)
 	}
-	fmt.Fprint(ioStreams.Stdout, content)
+	writeText(ioStreams.Stdout, content)
 	return ExitOK
 }
 
@@ -619,7 +625,7 @@ func renderActionHelp(summary actionSummary) string {
 
 func printExecHelp(w io.Writer) {
 	actions := hypcore.AllActions()
-	fmt.Fprintf(w, `hyp exec - 按原始动作名以 JSON 入参直通调用全部 %d 项能力
+	writeFormat(w, `hyp exec - 按原始动作名以 JSON 入参直通调用全部 %d 项能力
 
 用法:
   hyp exec <action> [--input '{"key":"val"}'] [--input-file PATH|-]

@@ -69,7 +69,7 @@ func Run(ctx context.Context, args []string, ioStreams IO) int {
 	if len(args) == 1 {
 		switch args[0] {
 		case "--version", "-v", "version":
-			fmt.Fprintf(ioStreams.Stdout, "hyp %s\n", hypcli.Version())
+			writeFormat(ioStreams.Stdout, "hyp %s\n", hypcli.Version())
 			return ExitOK
 		case "--help", "-h", "help":
 			printRootHelp(ioStreams.Stdout)
@@ -89,7 +89,7 @@ func Run(ctx context.Context, args []string, ioStreams IO) int {
 			return ExitOK
 		}
 		if hasFlag(preFlags, "--version", "-v") {
-			fmt.Fprintf(ioStreams.Stdout, "hyp %s\n", hypcli.Version())
+			writeFormat(ioStreams.Stdout, "hyp %s\n", hypcli.Version())
 			return ExitOK
 		}
 		printRootHelp(ioStreams.Stdout)
@@ -142,50 +142,80 @@ func extractCommandHead(args []string) (group string, rest []string, preFlags []
 			preFlags = append(preFlags, arg)
 			continue
 		}
-		if strings.HasPrefix(arg, "--") && len(arg) > 2 {
-			body := arg[2:]
-			name := body
-			hasInline := false
-			if eq := strings.IndexByte(body, '='); eq >= 0 {
-				name = body[:eq]
-				hasInline = true
-			}
-			if spec, ok := lookupGlobalSpec(name); ok {
-				preFlags = append(preFlags, arg)
-				if spec.kind != flagBool && !hasInline {
-					if i+1 >= len(args) {
-						return "", nil, nil, hypcore.Errorf(hypcore.CodeMissingRequiredArgument, "flag --%s requires a value", name)
-					}
-					i++
-					preFlags = append(preFlags, args[i])
-				}
-				continue
-			}
-			message := fmt.Sprintf("unknown global flag: --%s", name)
-			// 顶层位置额外接受 --version（它不走 parseFlags，由本函数直接识别），故纳入候选。
-			if suggestion := suggestFlagName(name, append(globalFlagNames(), "version")); suggestion != "" {
-				message += "; did you mean: --" + suggestion + "?"
-			}
-			return "", nil, nil, hypcore.Errorf(hypcore.CodeUnknownFlag, "%s", message)
+		var handled bool
+		i, preFlags, handled, err = consumeLongGlobalFlag(args, i, preFlags)
+		if err != nil {
+			return "", nil, nil, err
 		}
-		if strings.HasPrefix(arg, "-") && len(arg) == 2 && arg != "-" {
-			short := arg[1:]
-			if spec, ok := lookupGlobalShort(short); ok {
-				preFlags = append(preFlags, arg)
-				if spec.kind != flagBool {
-					if i+1 >= len(args) {
-						return "", nil, nil, hypcore.Errorf(hypcore.CodeMissingRequiredArgument, "flag -%s requires a value", short)
-					}
-					i++
-					preFlags = append(preFlags, args[i])
-				}
-				continue
-			}
-			return "", nil, nil, hypcore.Errorf(hypcore.CodeUnknownFlag, "unknown global flag: -%s", short)
+		if handled {
+			continue
+		}
+		i, preFlags, handled, err = consumeShortGlobalFlag(args, i, preFlags)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		if handled {
+			continue
 		}
 		return arg, args[i+1:], preFlags, nil
 	}
 	return "", nil, preFlags, nil
+}
+
+// consumeLongGlobalFlag 识别并消费形如 --name 或 --name=value 的全局标志。
+// handled 为 false 表示当前参数不是全局长标志；返回值 index 指向该标志消耗的最后一个参数。
+func consumeLongGlobalFlag(args []string, index int, preFlags []string) (int, []string, bool, error) {
+	arg := args[index]
+	if !strings.HasPrefix(arg, "--") || len(arg) <= 2 {
+		return index, preFlags, false, nil
+	}
+	body := arg[2:]
+	name := body
+	hasInline := false
+	if eq := strings.IndexByte(body, '='); eq >= 0 {
+		name = body[:eq]
+		hasInline = true
+	}
+	spec, ok := lookupGlobalSpec(name)
+	if !ok {
+		message := fmt.Sprintf("unknown global flag: --%s", name)
+		// 顶层位置额外接受 --version（它不走 parseFlags，由本函数直接识别），故纳入候选。
+		if suggestion := suggestFlagName(name, append(globalFlagNames(), "version")); suggestion != "" {
+			message += "; did you mean: --" + suggestion + "?"
+		}
+		return index, preFlags, true, hypcore.Errorf(hypcore.CodeUnknownFlag, "%s", message)
+	}
+	preFlags = append(preFlags, arg)
+	if spec.kind != flagBool && !hasInline {
+		if index+1 >= len(args) {
+			return index, preFlags, true, hypcore.Errorf(hypcore.CodeMissingRequiredArgument, "flag --%s requires a value", name)
+		}
+		index++
+		preFlags = append(preFlags, args[index])
+	}
+	return index, preFlags, true, nil
+}
+
+// consumeShortGlobalFlag 识别并消费形如 -x 的全局短标志。
+func consumeShortGlobalFlag(args []string, index int, preFlags []string) (int, []string, bool, error) {
+	arg := args[index]
+	if !strings.HasPrefix(arg, "-") || len(arg) != 2 || arg == "-" {
+		return index, preFlags, false, nil
+	}
+	short := arg[1:]
+	spec, ok := lookupGlobalShort(short)
+	if !ok {
+		return index, preFlags, true, hypcore.Errorf(hypcore.CodeUnknownFlag, "unknown global flag: -%s", short)
+	}
+	preFlags = append(preFlags, arg)
+	if spec.kind != flagBool {
+		if index+1 >= len(args) {
+			return index, preFlags, true, hypcore.Errorf(hypcore.CodeMissingRequiredArgument, "flag -%s requires a value", short)
+		}
+		index++
+		preFlags = append(preFlags, args[index])
+	}
+	return index, preFlags, true, nil
 }
 
 func lookupGlobalSpec(name string) (flagSpec, bool) {
@@ -308,25 +338,7 @@ func writeCoreOutput(ioStreams IO, output hypcore.ExecutionOutput, jsonMode bool
 	}
 
 	if jsonMode {
-		body, statusLine := hypcore.SplitEnvelope(output.Content)
-		output.Content = body
-		if statusLine != "" {
-			output.Metadata["statusLine"] = statusLine
-		}
-		if data, ok := output.Metadata["data"]; ok {
-			if output.Data == nil {
-				output.Data = data
-			}
-			delete(output.Metadata, "data")
-		}
-		// 顶层 error 已承载完整错误文案：metadata 只保留 code / statusLine 等机器字段，
-		// 不再重复一份等长的 error 字符串。
-		if failed && strings.TrimSpace(output.Error) != "" {
-			delete(output.Metadata, "error")
-		}
-		if len(output.Metadata) == 0 {
-			output.Metadata = nil
-		}
+		normalizeJSONEnvelope(&output, failed)
 		enc := json.NewEncoder(ioStreams.Stdout)
 		enc.SetIndent("", "  ")
 		enc.SetEscapeHTML(false)
@@ -345,9 +357,32 @@ func writeCoreOutput(ioStreams IO, output hypcore.ExecutionOutput, jsonMode bool
 	}
 	content := strings.TrimRight(output.Content, "\n")
 	if content != "" {
-		fmt.Fprintln(target, content)
+		writeLine(target, content)
 	}
 	return exitCode
+}
+
+// normalizeJSONEnvelope 把正文状态尾巴与 metadata.data 收敛到 JSON 输出的固定结构。
+func normalizeJSONEnvelope(output *hypcore.ExecutionOutput, failed bool) {
+	body, statusLine := hypcore.SplitEnvelope(output.Content)
+	output.Content = body
+	if statusLine != "" {
+		output.Metadata["statusLine"] = statusLine
+	}
+	if data, ok := output.Metadata["data"]; ok {
+		if output.Data == nil {
+			output.Data = data
+		}
+		delete(output.Metadata, "data")
+	}
+	// 顶层 error 已承载完整错误文案：metadata 只保留 code / statusLine 等机器字段，
+	// 不再重复一份等长的 error 字符串。
+	if failed && strings.TrimSpace(output.Error) != "" {
+		delete(output.Metadata, "error")
+	}
+	if len(output.Metadata) == 0 {
+		output.Metadata = nil
+	}
 }
 
 // metadataCode 读取元数据中的机器可读错误码。
@@ -524,7 +559,7 @@ func runHelp(ctx context.Context, args []string, ioStreams IO) int {
 }
 
 func printRootHelp(w io.Writer) {
-	fmt.Fprintf(w, `hyp %s - HyperCortex 知识库统一读写 CLI
+	writeFormat(w, `hyp %s - HyperCortex 知识库统一读写 CLI
 
 用法:
   hyp [全局选项] <命令组> <子命令> [参数...]

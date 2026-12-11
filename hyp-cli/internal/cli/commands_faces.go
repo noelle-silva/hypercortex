@@ -113,6 +113,21 @@ func runFaceOrder(ctx context.Context, args []string, ioStreams IO) int {
 	return executeAction(ctx, ioStreams, hypcore.ActionSaveFaceOrder, pf, arguments)
 }
 
+// readFaceSettingsArguments 按优先级读取面设置补丁：--settings-file、--settings JSON 或 --settings-kv。
+func readFaceSettingsArguments(pf *parsedFlags, stdin io.Reader) (map[string]any, error) {
+	if pf.has("settings-file") {
+		raw, err := readTextFromFileOrStdin(pf.str("settings-file"), stdin)
+		if err != nil {
+			return nil, err
+		}
+		return decodeJSONObjectWithHint(raw, "--settings-file", false)
+	}
+	if pf.has("settings") {
+		return decodeJSONObjectWithHint(pf.str("settings"), "--settings", true)
+	}
+	return hypcore.ParseSettingsKV(pf.list("settings-kv"))
+}
+
 func runFaceSettings(ctx context.Context, args []string, ioStreams IO) int {
 	specs := []flagSpec{
 		{name: "dir", kind: flagString},
@@ -167,30 +182,13 @@ func runFaceSettings(ctx context.Context, args []string, ioStreams IO) int {
 		}
 		return executeAction(ctx, ioStreams, hypcore.ActionListFaces, pf, arguments)
 	}
-	if pf.has("settings-file") {
-		raw, err := readTextFromFileOrStdin(pf.str("settings-file"), ioStreams.Stdin)
-		if err != nil {
-			return writeCLIError(ioStreams, hypcore.ActionSaveFaceSettings, pf.str("repo"), pf.flagBool("json"), err)
-		}
-		settingsObj, err := decodeJSONObjectWithHint(raw, "--settings-file", false)
+	if pf.has("settings") || pf.has("settings-file") || pf.has("settings-kv") {
+		settingsObj, err := readFaceSettingsArguments(pf, ioStreams.Stdin)
 		if err != nil {
 			return writeCLIError(ioStreams, hypcore.ActionSaveFaceSettings, pf.str("repo"), pf.flagBool("json"), err)
 		}
 		arguments["settings"] = settingsObj
-	} else if pf.has("settings") {
-		settingsObj, err := decodeJSONObjectWithHint(pf.str("settings"), "--settings", true)
-		if err != nil {
-			return writeCLIError(ioStreams, hypcore.ActionSaveFaceSettings, pf.str("repo"), pf.flagBool("json"), err)
-		}
-		arguments["settings"] = settingsObj
-	} else if pf.has("settings-kv") {
-		settingsObj, err := hypcore.ParseSettingsKV(pf.list("settings-kv"))
-		if err != nil {
-			return writeCLIError(ioStreams, hypcore.ActionSaveFaceSettings, pf.str("repo"), pf.flagBool("json"), err)
-		}
-		arguments["settings"] = settingsObj
-	}
-	if !pf.has("settings") && !pf.has("settings-file") && !pf.has("settings-kv") {
+	} else {
 		return writeCLIError(ioStreams, hypcore.ActionSaveFaceSettings, pf.str("repo"), pf.flagBool("json"), fmt.Errorf("either --get or one of --settings/--settings-file/--settings-kv is required"))
 	}
 	if pf.has("expected-version") {
@@ -252,7 +250,7 @@ func decodeJSONObjectWithHint(raw string, label string, addShellHint bool) (map[
 }
 
 func printFaceHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp face - 面类型查询、面清单、排序、设置与删除
+	writeText(w, `hyp face - 面类型查询、面清单、排序、设置与删除
 
 子命令:
   kinds      列出可用于新建笔记的面类型及其设置声明
@@ -267,7 +265,7 @@ func printFaceHelp(w io.Writer) {
 }
 
 func printFaceKindsHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp face kinds - 列出可用于新建笔记的面类型
+	writeText(w, `hyp face kinds - 列出可用于新建笔记的面类型
 
 用法:
   hyp face kinds
@@ -279,7 +277,7 @@ func printFaceKindsHelp(w io.Writer) {
 }
 
 func printFaceListHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp face list - 只读列出笔记的全部面
+	writeText(w, `hyp face list - 只读列出笔记的全部面
 
 用法:
   hyp face list (--dir <DIR> | --note-id <ID>) [--face-id <ID>]
@@ -298,7 +296,7 @@ func printFaceListHelp(w io.Writer) {
 }
 
 func printFaceOrderHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp face order - 调整面顺序
+	writeText(w, `hyp face order - 调整面顺序
 
 用法:
   hyp face order (--dir <DIR> | --note-id <ID>) --face-order <id1,id2,...> [--expected-version <V>]
@@ -318,7 +316,7 @@ func printFaceOrderHelp(w io.Writer) {
 }
 
 func printFaceSettingsHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp face settings - 修改面设置（--get 只读查看）
+	writeText(w, `hyp face settings - 修改面设置（--get 只读查看）
 
 用法:
   hyp face settings (--dir <DIR> | --note-id <ID>) --face-id <ID> --get
@@ -348,7 +346,7 @@ func printFaceSettingsHelp(w io.Writer) {
 }
 
 func printFaceDeleteHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp face delete - 删除面
+	writeText(w, `hyp face delete - 删除面
 
 用法:
   hyp face delete (--dir <DIR> | --note-id <ID>) --face-id <ID> [--mode trash|permanent] [--yes]

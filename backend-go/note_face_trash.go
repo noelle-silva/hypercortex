@@ -159,6 +159,32 @@ func (svc *service) listFaceTrash(scope string, trashRoot string) ([]trashItem, 
 	return out, nil
 }
 
+// moveFaceFileBackFromTrash 把回收站条目的面文件移回笔记目录；
+// 返回被移动的源/目标路径与是否发生移动，供清单写入失败时回滚。
+func (svc *service) moveFaceFileBackFromTrash(scope string, fromDir string, noteDir string, fileName string) (string, string, bool, error) {
+	if fileName == "" {
+		return "", "", false, nil
+	}
+	from := filepath.Join(fromDir, fileName)
+	if !exists(from) {
+		return "", "", false, nil
+	}
+	to, err := svc.resolvePath(scope, filepath.ToSlash(filepath.Join(noteDir, fileName)))
+	if err != nil {
+		return "", "", false, err
+	}
+	if exists(to) {
+		return "", "", false, errors.New("恢复目标已存在")
+	}
+	if err := ensureParent(to); err != nil {
+		return "", "", false, err
+	}
+	if err := os.Rename(from, to); err != nil {
+		return "", "", false, err
+	}
+	return from, to, true, nil
+}
+
 // restoreFaceTrashItem 把回收站中的面放回其所属笔记（按删除前的先后位置），
 // 并随统一刷新点重建该笔记的引用与搜索派生数据。
 func (svc *service) restoreFaceTrashItem(scope string, item trashItem) (any, error) {
@@ -202,29 +228,9 @@ func (svc *service) restoreFaceTrashItem(scope string, item trashItem) (any, err
 	if face.ID != faceID {
 		return nil, errors.New("回收站条目的面身份不匹配")
 	}
-	fileName := strings.TrimSpace(face.File)
-
-	from := ""
-	to := ""
-	moved := false
-	if fileName != "" {
-		from = filepath.Join(fromDir, fileName)
-		if exists(from) {
-			to, err = svc.resolvePath(scope, filepath.ToSlash(filepath.Join(note.Dir, fileName)))
-			if err != nil {
-				return nil, err
-			}
-			if exists(to) {
-				return nil, errors.New("恢复目标已存在")
-			}
-			if err := ensureParent(to); err != nil {
-				return nil, err
-			}
-			if err := os.Rename(from, to); err != nil {
-				return nil, err
-			}
-			moved = true
-		}
+	from, to, moved, err := svc.moveFaceFileBackFromTrash(scope, fromDir, note.Dir, strings.TrimSpace(face.File))
+	if err != nil {
+		return nil, err
 	}
 
 	updated := nowMs()

@@ -144,12 +144,6 @@ func (store *assetUploadTaskStore) get(id string) (*assetUploadTask, bool) {
 	return task, ok
 }
 
-func (store *assetUploadTaskStore) remove(id string) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	delete(store.tasks, strings.TrimSpace(id))
-}
-
 func newAssetUploadTaskFiles(inputs []assetUploadFileInput) []assetUploadTaskFile {
 	files := make([]assetUploadTaskFile, 0, len(inputs))
 	for index, input := range inputs {

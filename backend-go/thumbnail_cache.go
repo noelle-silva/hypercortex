@@ -260,7 +260,7 @@ func (svc *service) generateThumbnailCache(source string, cachePath string, spec
 		return err
 	}
 	tmp := thumbnailTempPath(cachePath, cacheExt)
-	defer os.Remove(tmp)
+	defer func() { _ = os.Remove(tmp) }()
 
 	switch spec.MediaKind {
 	case "image":

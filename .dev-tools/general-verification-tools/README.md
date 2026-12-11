@@ -8,4 +8,30 @@
 
 | 工具 | 干嘛的 | 入口 |
 | --- | --- | --- |
+| [verify-static-lint](verify-static-lint/README.md) | 三语言统一静态检查：`tsc --noEmit`、`eslint .`、`backend-go` / `hyp-cli` 双 Go 模块 `golangci-lint`、Rust `cargo clippy -- -D warnings`；`--rust-test` 复用同一零污染保护执行 Rust 单测 | `node verify-static-lint/run.mjs` |
 | [verify-secret-scan](verify-secret-scan/README.md) | 基于 gitleaks 的静态密钥扫描，覆盖工作树、暂存区与全历史 | `node verify-secret-scan/run.mjs` |
+
+## `eucli-run` 封装入口
+
+底层原子统一由仓根 `eucli-run.json` 的 `atom-*` 动作声明，封装层只按动作名串行调用：
+
+| 封装 | 串行动作 | 用途 |
+| --- | --- | --- |
+| `verify-static` | `atom-static-lint` → `atom-secret-scan` → `atom-version-check` | 静态检查、密钥扫描与版本一致性 |
+| `verify-unit` | `atom-test-build` → `atom-test-unit` → `atom-test-cli` → `atom-test-go` → `atom-test-rust` → `atom-test-secret-scan` | 构建脚本单测、前端单测、双 Go 模块单测、Rust 单测与密钥扫描单测 |
+
+密钥扫描相关动作：
+
+- `atom-secret-scan`：以仓根 `.gitleaks.toml` 依次执行 `dir`、`staged`、`git` 三种范围的静态密钥扫描（默认 `all`）；
+- `atom-test-secret-scan`：密钥扫描原子的参数解析、三级定位与真实 `gitleaks` 负向反证单测。
+
+在仓库根运行封装：
+
+```text
+eucli-run run hypercortex verify-static
+eucli-run run hypercortex verify-unit
+```
+
+封装统一使用 `ProcessStartInfo('cmd.exe')` `/d /c` 的无插值命令形态：只按动作名从 `eucli-run.json` 取值，不做 PowerShell 变量替换，失败立即透传退出码。因此任意封装都可以安全地嵌套引用其他封装；也可在仓库根直接以 `pwsh` 执行同名动作命令完成同样演练。
+
+<!-- edm-dep: eucli-run.json @ 431aaaafd2a7 -->

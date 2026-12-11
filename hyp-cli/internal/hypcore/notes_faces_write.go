@@ -438,7 +438,7 @@ func renderFaceOrder(result noteSaveResult, dir string) string {
 	if len(result.Manifest.FaceOrder) > 0 {
 		fmt.Fprintf(&builder, "- 新面顺序：%s\n", strings.Join(result.Manifest.FaceOrder, "、"))
 	}
-	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result))))
+	fmt.Fprintf(&builder, "- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result)))
 	return builder.String()
 }
 
@@ -454,7 +454,7 @@ func renderFaceSettings(result noteSaveResult, dir string, faceID string, settin
 	} else {
 		builder.WriteString("- 当前设置：（空）\n")
 	}
-	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result))))
+	fmt.Fprintf(&builder, "- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result)))
 	return builder.String()
 }
 
@@ -478,7 +478,7 @@ func renderDeleteFace(result noteSaveResult, dir string, faceID string, mode str
 	if len(remaining) == 0 {
 		builder.WriteString("- ⚠ 警告：该笔记已没有任何面！\n")
 	}
-	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result))))
+	fmt.Fprintf(&builder, "- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result)))
 	builder.WriteString("- 救援：--mode trash 删除的面可在 HyperCortex 界面回收站恢复；历史内容可用 hyp version list / read 找回\n")
 	return builder.String()
 }

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -15,7 +16,7 @@ func extractEPUBPreview(source string) (documentThumbnailModel, error) {
 	if err != nil {
 		return documentThumbnailModel{}, err
 	}
-	defer archive.Close()
+	defer func() { _ = archive.Close() }()
 	opfPath := findEPUBPackagePath(&archive.Reader)
 	if opfPath != "" {
 		preview, err := extractEPUBPackagePreview(&archive.Reader, opfPath)
@@ -60,7 +61,7 @@ func findEPUBPackagePath(archive *zip.Reader) string {
 		decoder := xml.NewDecoder(strings.NewReader(container))
 		for {
 			tok, err := decoder.Token()
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				break
 			}
 			if err != nil {
@@ -88,58 +89,9 @@ func extractEPUBPackagePreview(archive *zip.Reader, opfPath string) (epubPackage
 	if err != nil {
 		return epubPackagePreview{}, err
 	}
-	preview := epubPackagePreview{}
-	manifest := []epubManifestItem{}
-	coverID := ""
-	decoder := xml.NewDecoder(strings.NewReader(opfText))
-	for {
-		tok, err := decoder.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			break
-		}
-		switch start := tok.(type) {
-		case xml.StartElement:
-			switch start.Name.Local {
-			case "title":
-				preview.Title = firstElementCharData(decoder)
-			case "creator":
-				preview.Creator = firstElementCharData(decoder)
-			case "meta":
-				var nameValue string
-				var contentValue string
-				for _, attr := range start.Attr {
-					if attr.Name.Local == "name" {
-						nameValue = strings.TrimSpace(attr.Value)
-					}
-					if attr.Name.Local == "content" {
-						contentValue = strings.TrimSpace(attr.Value)
-					}
-				}
-				if strings.EqualFold(nameValue, "cover") && contentValue != "" {
-					coverID = contentValue
-				}
-			case "item":
-				item := epubManifestItem{}
-				for _, attr := range start.Attr {
-					switch attr.Name.Local {
-					case "id":
-						item.ID = strings.TrimSpace(attr.Value)
-					case "href":
-						item.Href = strings.TrimSpace(attr.Value)
-					case "media-type":
-						item.MediaType = strings.TrimSpace(attr.Value)
-					case "properties":
-						item.Properties = strings.TrimSpace(attr.Value)
-					}
-				}
-				manifest = append(manifest, item)
-			}
-		}
-	}
-	if coverPath := resolveEPUBCoverPath(opfPath, coverID, manifest); coverPath != "" {
+	metadata := parseEPUBPackageMetadata(opfText)
+	preview := metadata.preview
+	if coverPath := resolveEPUBCoverPath(opfPath, metadata.coverID, metadata.manifest); coverPath != "" {
 		if dataURL, err := readZipImageDataURL(archive, coverPath); err == nil {
 			preview.CoverDataURL = dataURL
 		}
@@ -148,6 +100,78 @@ func extractEPUBPackagePreview(archive *zip.Reader, opfPath string) (epubPackage
 		preview.Lines = extractEPUBFirstContentLines(archive)
 	}
 	return preview, nil
+}
+
+// epubPackageMetadata 是 OPF 元数据解析结果：预览字段、清单项与封面指向。
+type epubPackageMetadata struct {
+	preview  epubPackagePreview
+	manifest []epubManifestItem
+	coverID  string
+}
+
+// parseEPUBPackageMetadata 解析 OPF 文档中的标题、作者、封面声明与资源清单。
+func parseEPUBPackageMetadata(opfText string) epubPackageMetadata {
+	metadata := epubPackageMetadata{}
+	decoder := xml.NewDecoder(strings.NewReader(opfText))
+	for {
+		tok, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			break
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch start.Name.Local {
+		case "title":
+			metadata.preview.Title = firstElementCharData(decoder)
+		case "creator":
+			metadata.preview.Creator = firstElementCharData(decoder)
+		case "meta":
+			if name, content := epubMetaValues(start); strings.EqualFold(name, "cover") && content != "" {
+				metadata.coverID = content
+			}
+		case "item":
+			metadata.manifest = append(metadata.manifest, epubManifestItemFromStart(start))
+		}
+	}
+	return metadata
+}
+
+// epubMetaValues 读取 meta 元素的 name 与 content 属性。
+func epubMetaValues(start xml.StartElement) (string, string) {
+	nameValue := ""
+	contentValue := ""
+	for _, attr := range start.Attr {
+		if attr.Name.Local == "name" {
+			nameValue = strings.TrimSpace(attr.Value)
+		}
+		if attr.Name.Local == "content" {
+			contentValue = strings.TrimSpace(attr.Value)
+		}
+	}
+	return nameValue, contentValue
+}
+
+// epubManifestItemFromStart 读取 item 元素的资源属性。
+func epubManifestItemFromStart(start xml.StartElement) epubManifestItem {
+	item := epubManifestItem{}
+	for _, attr := range start.Attr {
+		switch attr.Name.Local {
+		case "id":
+			item.ID = strings.TrimSpace(attr.Value)
+		case "href":
+			item.Href = strings.TrimSpace(attr.Value)
+		case "media-type":
+			item.MediaType = strings.TrimSpace(attr.Value)
+		case "properties":
+			item.Properties = strings.TrimSpace(attr.Value)
+		}
+	}
+	return item
 }
 
 func firstElementCharData(decoder *xml.Decoder) string {
@@ -206,7 +230,7 @@ func readZipImageDataURL(archive *zip.Reader, entryName string) (string, error) 
 		if err != nil {
 			return "", err
 		}
-		defer r.Close()
+		defer func() { _ = r.Close() }()
 		data, err := io.ReadAll(io.LimitReader(r, 8*1024*1024))
 		if err != nil {
 			return "", err

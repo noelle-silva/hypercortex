@@ -249,7 +249,7 @@ func runFavMoveItem(ctx context.Context, args []string, ioStreams IO) int {
 }
 
 func printFavoritesHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp fav - 收藏夹与收藏条目管理（别名：favorite / favorites）
+	writeText(w, `hyp fav - 收藏夹与收藏条目管理（别名：favorite / favorites）
 
 用法:
   hyp fav list [--folder-id ID] [--depth N] [--folders-only] [--fields 列表] [--tag 标签 ...]
@@ -281,7 +281,7 @@ func printFavoritesHelp(w io.Writer) {
 }
 
 func printFavListHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp fav list - 查看收藏夹树与内容（渐进式展开）
+	writeText(w, `hyp fav list - 查看收藏夹树与内容（渐进式展开）
 
 用法:
   hyp fav list [--folder-id <ID>] [--depth <N>] [--folders-only] [--fields <列表>] [--tag <标签> ...]
@@ -320,7 +320,7 @@ func printFavListHelp(w io.Writer) {
 }
 
 func printFavCreateFolderHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp fav create-folder - 新建收藏夹
+	writeText(w, `hyp fav create-folder - 新建收藏夹
 
 用法:
   hyp fav create-folder --title <T> [--folder-description <D>] [--folder-id <PARENT>] [--expected-version <V>]
@@ -344,7 +344,7 @@ func printFavCreateFolderHelp(w io.Writer) {
 }
 
 func printFavUpdateFolderHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp fav update-folder - 修改收藏夹标题 / 说明（增量补丁）
+	writeText(w, `hyp fav update-folder - 修改收藏夹标题 / 说明（增量补丁）
 
 用法:
   hyp fav update-folder --folder-id <ID> [--title <T>] [--folder-description <D>] [--expected-version <V>]
@@ -368,7 +368,7 @@ func printFavUpdateFolderHelp(w io.Writer) {
 }
 
 func printFavAddHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp fav add - 把笔记 / 附件 / 子收藏夹放入收藏夹
+	writeText(w, `hyp fav add - 把笔记 / 附件 / 子收藏夹放入收藏夹
 
 用法:
   hyp fav add --folder-id <ID> --kind <K> --target-id <TID> [--expected-version <V>]
@@ -398,7 +398,7 @@ func printFavAddHelp(w io.Writer) {
 }
 
 func printFavRemoveHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp fav remove - 把条目从收藏夹移出（别名：rm，不删除被收藏对象本身）
+	writeText(w, `hyp fav remove - 把条目从收藏夹移出（别名：rm，不删除被收藏对象本身）
 
 用法:
   hyp fav remove --folder-id <ID> --kind <K> --target-id <TID> [--expected-version <V>]
@@ -422,7 +422,7 @@ func printFavRemoveHelp(w io.Writer) {
 }
 
 func printFavMoveHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp fav move - 把条目从一个收藏夹挪到另一个收藏夹（别名：mv）
+	writeText(w, `hyp fav move - 把条目从一个收藏夹挪到另一个收藏夹（别名：mv）
 
 用法:
   hyp fav move --from-folder-id <FROM> --to-folder-id <TO> --kind <K> --target-id <TID> [--expected-version <V>]

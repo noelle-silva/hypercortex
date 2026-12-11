@@ -270,14 +270,6 @@ func assertDataURLContains(t *testing.T, dataURL string, want string) {
 	}
 }
 
-func assertDataURLNotContains(t *testing.T, dataURL string, unwanted string) {
-	t.Helper()
-	text := decodedDataURLPayload(t, dataURL)
-	if strings.Contains(text, unwanted) {
-		t.Fatalf("thumbnail payload unexpectedly contains %q: %s", unwanted, text)
-	}
-}
-
 func decodedDataURLPayload(t *testing.T, dataURL string) string {
 	t.Helper()
 	idx := strings.Index(dataURL, ",")

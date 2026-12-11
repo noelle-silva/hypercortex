@@ -89,7 +89,10 @@ func rewriteNoteIndexDirs(root string, dirsByID map[string]string) error {
 	path := filepath.Join(root, indexFile)
 	var idx noteIndex
 	if err := readJSONFile(path, &idx); err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("读取笔记索引失败：%w", err)
 	}
 	changed := false
 	for key, meta := range idx.Notes {

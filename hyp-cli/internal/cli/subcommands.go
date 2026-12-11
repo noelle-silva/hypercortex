@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"io"
 
 	"hyp-cli/internal/hypcore"
@@ -30,11 +29,6 @@ func unknownSubcommandError(group string, sub string) error {
 	return hypcore.Errorf(hypcore.CodeUnknownCommand, "%s", message)
 }
 
-// unknownGroupSubcommand 是各组未知子命令的统一出口：写出带码错误并按 --json 开关输出。
-func unknownGroupSubcommand(ioStreams IO, group string, sub string, args []string) int {
-	return writeCLIError(ioStreams, group, "", hasFlag(args, "--json", ""), unknownSubcommandError(group, sub))
-}
-
 // groupHelpPrinter 是各组总帮助的渲染入口：未知子命令提示可直接指向正确的帮助文案。
 var groupHelpPrinter = map[string]func(io.Writer){
 	"note":    printNoteHelp,
@@ -58,7 +52,7 @@ func runUnknownSubcommand(ioStreams IO, group string, sub string, args []string)
 	}
 	code := writeCLIError(ioStreams, group, "", false, unknownSubcommandError(group, sub))
 	if printer, ok := groupHelpPrinter[group]; ok {
-		fmt.Fprintln(ioStreams.Stderr)
+		writeLine(ioStreams.Stderr)
 		printer(ioStreams.Stderr)
 	}
 	return code

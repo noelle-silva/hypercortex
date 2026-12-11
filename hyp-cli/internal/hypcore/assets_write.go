@@ -188,27 +188,15 @@ func runUpdateAssetMetadata(ctx context.Context, input ExecutionInput) Execution
 
 	// 增量保留：查询到当前附件时，未显式传入的字段沿用原值。
 	merged := existing != nil
-	unpreserved := make([]string, 0, 3)
+	var unpreserved []string
 	if existing != nil {
-		if !hasDisplayName {
-			displayName = existing.DisplayName
-		}
-		if !hasRemark {
-			remark = existing.Remark
-		}
+		displayName = preserveAssetString(displayName, existing.DisplayName, hasDisplayName)
+		remark = preserveAssetString(remark, existing.Remark, hasRemark)
 		if !hasTags {
 			tags = append([]string{}, existing.Tags...)
 		}
 	} else {
-		if !hasDisplayName {
-			unpreserved = append(unpreserved, "displayName")
-		}
-		if !hasRemark {
-			unpreserved = append(unpreserved, "remark")
-		}
-		if !hasTags {
-			unpreserved = append(unpreserved, "tags")
-		}
+		unpreserved = unpreservedAssetMetadataFields(hasDisplayName, hasRemark, hasTags)
 	}
 
 	params := map[string]any{
@@ -244,6 +232,29 @@ func runUpdateAssetMetadata(ctx context.Context, input ExecutionInput) Execution
 }
 
 // missingUploadSources 用解析后的绝对路径检查源文件：返回不存在（或不可读取）的路径清单。
+// preserveAssetString 在调用方未显式提交时沿用既有字段值。
+func preserveAssetString(value string, existing string, provided bool) string {
+	if provided {
+		return value
+	}
+	return existing
+}
+
+// unpreservedAssetMetadataFields 列出无既有档案时无法保留的元数据字段。
+func unpreservedAssetMetadataFields(hasDisplayName bool, hasRemark bool, hasTags bool) []string {
+	fields := make([]string, 0, 3)
+	if !hasDisplayName {
+		fields = append(fields, "displayName")
+	}
+	if !hasRemark {
+		fields = append(fields, "remark")
+	}
+	if !hasTags {
+		fields = append(fields, "tags")
+	}
+	return fields
+}
+
 func missingUploadSources(files []map[string]any) ([]string, error) {
 	missing := make([]string, 0, len(files))
 	for index, entry := range files {

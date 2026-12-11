@@ -48,7 +48,7 @@ func runGuideGroup(ctx context.Context, args []string, ioStreams IO) int {
 		}
 		markdown := renderGuideCatalog(res.Guides)
 		if !pf.flagBool("json") {
-			fmt.Fprint(ioStreams.Stdout, markdown)
+			writeText(ioStreams.Stdout, markdown)
 			return ExitOK
 		}
 		meta := map[string]any{
@@ -82,7 +82,7 @@ func runGuideGroup(ctx context.Context, args []string, ioStreams IO) int {
 		if out != "" && !strings.HasSuffix(out, "\n") {
 			out += "\n"
 		}
-		fmt.Fprint(ioStreams.Stdout, out)
+		writeText(ioStreams.Stdout, out)
 		return ExitOK
 	}
 	meta := map[string]any{
@@ -117,7 +117,7 @@ func renderGuideCatalog(entries []hypcore.GuideEntry) string {
 }
 
 func printGuideHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp guide - 从当前运行的 HyperCortex 应用实时获取平台指南
+	writeText(w, `hyp guide - 从当前运行的 HyperCortex 应用实时获取平台指南
 
 用法:
   hyp guide                  列出应用内置的全部可用指南目录（名称、标题与简介）

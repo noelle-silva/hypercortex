@@ -139,7 +139,7 @@ func (svc *service) writeFaceEmptyContentIfMissing(scope string, packageDir stri
 	}
 	adapter, err := faceplugin.Require(face.Kind)
 	if err != nil {
-		return nil
+		return fmt.Errorf("未知笔记面类型：%s", face.Kind)
 	}
 	content := ""
 	if adapter.EmptyContent != nil {

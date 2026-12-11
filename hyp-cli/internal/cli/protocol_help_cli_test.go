@@ -190,7 +190,7 @@ func TestExitCodeForErrorLayering(t *testing.T) {
 // TestUnknownFlagSuggestsClosestName 验证未知标志给出 did you mean 提示与 UNKNOWN_FLAG 码。
 func TestUnknownFlagSuggestsClosestName(t *testing.T) {
 	// 顶层拼写错误指向 --version。
-	code, _, stderr := runCLI([]string{"--verison"}, "")
+	code, _, stderr := runCLI([]string{"--versx"}, "")
 	if code != ExitUsage || !strings.Contains(stderr, "did you mean: --version") || !strings.Contains(stderr, "code=UNKNOWN_FLAG") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}

@@ -43,14 +43,6 @@ type responseFrame struct {
 	Error  map[string]any `json:"error,omitempty"`
 }
 
-type fileEntry struct {
-	Name        string  `json:"name"`
-	IsDirectory bool    `json:"isDirectory"`
-	IsFile      bool    `json:"isFile"`
-	Size        int64   `json:"size"`
-	ModifiedMs  float64 `json:"modifiedMs"`
-}
-
 // noteIndexVersion 是笔记索引的结构版本：2 起每条元数据都携带 tags 字段。
 // 读取到旧版索引（version < 2 或缺少 tags 字段）时由 loadNoteIndex 自动重建并回写。
 const noteIndexVersion = 2

@@ -176,14 +176,7 @@ func runAssetUpload(ctx context.Context, args []string, ioStreams IO) int {
 
 	arguments := map[string]any{}
 	if hasBulk {
-		raw := pf.str("files")
-		if pf.has("files-file") {
-			raw, err = readTextFromFileOrStdin(pf.str("files-file"), ioStreams.Stdin)
-			if err != nil {
-				return writeCLIError(ioStreams, hypcore.ActionUploadAssets, pf.str("repo"), pf.flagBool("json"), err)
-			}
-		}
-		items, err := decodeJSONArray(raw, "--files")
+		items, err := readBulkUploadItems(pf, ioStreams.Stdin)
 		if err != nil {
 			return writeCLIError(ioStreams, hypcore.ActionUploadAssets, pf.str("repo"), pf.flagBool("json"), err)
 		}
@@ -208,6 +201,19 @@ func runAssetUpload(ctx context.Context, args []string, ioStreams IO) int {
 		arguments["files"] = items
 	}
 	return executeAction(ctx, ioStreams, hypcore.ActionUploadAssets, pf, arguments)
+}
+
+// readBulkUploadItems 读取批量上传清单：--files JSON 或 --files-file 文件/标准输入。
+func readBulkUploadItems(pf *parsedFlags, stdin io.Reader) ([]any, error) {
+	raw := pf.str("files")
+	if pf.has("files-file") {
+		text, err := readTextFromFileOrStdin(pf.str("files-file"), stdin)
+		if err != nil {
+			return nil, err
+		}
+		raw = text
+	}
+	return decodeJSONArray(raw, "--files")
 }
 
 func runAssetUpdateMeta(ctx context.Context, args []string, ioStreams IO) int {
@@ -249,7 +255,7 @@ func runAssetUpdateMeta(ctx context.Context, args []string, ioStreams IO) int {
 }
 
 func printAssetHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp asset - 附件查询、上传与元数据更新
+	writeText(w, `hyp asset - 附件查询、上传与元数据更新
 
 用法:
   hyp asset search [-q/--query Q] [--fields f1,f2] [--kind image|video|audio|document]
@@ -268,7 +274,7 @@ func printAssetHelp(w io.Writer) {
 }
 
 func printAssetSearchHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp asset search - 搜索附件（文本关键词 + 类型 / 大小 / 时间过滤 + 分页）
+	writeText(w, `hyp asset search - 搜索附件（文本关键词 + 类型 / 大小 / 时间过滤 + 分页）
 
 用法:
   hyp asset search [QUERY] [选项]
@@ -301,7 +307,7 @@ func printAssetSearchHelp(w io.Writer) {
 }
 
 func printAssetListHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp asset list - 列出附件池（按修改时间倒序）
+	writeText(w, `hyp asset list - 列出附件池（按修改时间倒序）
 
 用法:
   hyp asset list [--limit N] [--offset N]
@@ -320,7 +326,7 @@ func printAssetListHelp(w io.Writer) {
 }
 
 func printAssetUploadHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp asset upload - 上传本机文件到附件池
+	writeText(w, `hyp asset upload - 上传本机文件到附件池
 
 用法（四种写法任选其一，不能混用）:
   hyp asset upload --file <PATH> [--file <PATH>...] [--display-name <NAME>...]
@@ -353,7 +359,7 @@ func printAssetUploadHelp(w io.Writer) {
 }
 
 func printAssetUpdateMetaHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp asset update-meta - 修改附件显示名 / 备注 / 标签（增量补丁）
+	writeText(w, `hyp asset update-meta - 修改附件显示名 / 备注 / 标签（增量补丁）
 
 用法:
   hyp asset update-meta --asset-id <ID> [--ext <EXT>]

@@ -361,34 +361,43 @@ func renderRelationSection(budget int, noteID string, radius int, direction stri
 		}
 	}
 
-	returned := 0
-	lastIndex := offset - 1
-	if offset <= total {
-		end := windowEnd
-		if end > total {
-			end = total
-		}
-		if packer.tryAppend(fmt.Sprintf("### %s（共 %d）", label, total)) {
-			for index := offset; index <= end; index++ {
-				if !packer.tryAppend(entries[index-1]) {
-					break
-				}
-				returned++
-				lastIndex = index
-			}
-		}
-		if returned == 0 {
-			required := runeCount(strings.Join(append(header, fmt.Sprintf("### %s（共 %d）", label, total), entries[offset-1]), "\n")) + outputBudgetMargin
-			return "", 0, 0, budgetTooSmallError(budget, required)
-		}
-	} else {
-		packer.tryAppend(fmt.Sprintf("（共 %d 条，请求的起始序号 %d 超出范围）", total, offset))
+	returned, lastIndex, err := renderRelationWindow(packer, header, entries, label, total, windowEnd, offset, budget)
+	if err != nil {
+		return "", 0, 0, err
 	}
 	nextOffset := 0
 	if returned > 0 && lastIndex < total {
 		nextOffset = lastIndex + 1
 	}
 	return packer.text(), returned, nextOffset, nil
+}
+
+// renderRelationWindow 在预算内追加分段标题与窗口条目；一行都放不下时返回预算过小错误。
+func renderRelationWindow(packer *linePacker, header []string, entries []string, label string, total int, windowEnd int, offset int, budget int) (int, int, error) {
+	if offset > total {
+		packer.tryAppend(fmt.Sprintf("（共 %d 条，请求的起始序号 %d 超出范围）", total, offset))
+		return 0, offset - 1, nil
+	}
+	end := windowEnd
+	if end > total {
+		end = total
+	}
+	returned := 0
+	lastIndex := offset - 1
+	if packer.tryAppend(fmt.Sprintf("### %s（共 %d）", label, total)) {
+		for index := offset; index <= end; index++ {
+			if !packer.tryAppend(entries[index-1]) {
+				break
+			}
+			returned++
+			lastIndex = index
+		}
+	}
+	if returned == 0 {
+		required := runeCount(strings.Join(append(header, fmt.Sprintf("### %s（共 %d）", label, total), entries[offset-1]), "\n")) + outputBudgetMargin
+		return 0, 0, budgetTooSmallError(budget, required)
+	}
+	return returned, lastIndex, nil
 }
 
 func relationsSectionOutput(s session, metadata map[string]any, facts []resultFact, section string, body string, returned int, offset int, nextOffset int) ExecutionOutput {
@@ -586,21 +595,7 @@ func renderBodyWindow(headerLines []string, sections []noteSection, total int, o
 	}
 
 	if total == 0 || offset > total {
-		// 空笔记：仍然逐个渲染空面段落头，让面标题数与面总数一致；
-		// 结束语装不下说明预算连「无正文可读」都表达不了，按预算过小快速失败。
-		if total == 0 {
-			for _, section := range sections {
-				if !packer.tryAppend(sectionHeader(section, len(sections), false)) || !packer.tryAppend("（空）") {
-					return budgetWindowFailure(headerLines, sections, total, offset, limit, budget)
-				}
-			}
-			if !packer.tryAppend(emptyBodyText) {
-				return budgetWindowFailure(headerLines, sections, total, offset, limit, budget)
-			}
-		} else if !packer.tryAppend(outOfRangeText(total, offset)) {
-			return budgetWindowFailure(headerLines, sections, total, offset, limit, budget)
-		}
-		return bodyWindow{Body: packer.text()}
+		return renderEmptyBodyWindow(packer, headerLines, sections, total, offset, limit, budget, emptyBodyText)
 	}
 
 	result := bodyWindow{}
@@ -611,8 +606,7 @@ func renderBodyWindow(headerLines []string, sections []noteSection, total int, o
 		if len(section.lines) == 0 {
 			// 空面没有正文行，以下一条正文行号为其逻辑锚点：锚点落入窗口时显式渲染；
 			// 读到最后（含把整篇读完的末窗口）时，末尾空面也一并渲染。
-			anchor := section.startLine
-			if anchor < offset || (anchor > windowEnd && !(finalWindow && anchor <= total+1)) {
+			if !emptySectionVisible(section.startLine, offset, windowEnd, total, finalWindow) {
 				continue
 			}
 			if !packer.tryAppend(sectionHeader(section, len(sections), false)) || !packer.tryAppend("（空）") {
@@ -629,19 +623,9 @@ func renderBodyWindow(headerLines []string, sections []noteSection, total int, o
 		if !packer.tryAppend(sectionHeader(section, len(sections), interStart > section.startLine)) {
 			break
 		}
-		full := true
-		for global := interStart; global <= interEnd; global++ {
-			line := section.lines[global-section.startLine]
-			if !packer.tryAppend(line) {
-				full = false
-				break
-			}
-			result.Returned++
-			if blankOnly && strings.TrimSpace(line) != "" {
-				blankOnly = false
-			}
-			result.rawLines = append(result.rawLines, line)
-			lastLine = global
+		appendedLast, full := appendSectionContent(packer, section, interStart, interEnd, &result, &blankOnly)
+		if appendedLast >= interStart {
+			lastLine = appendedLast
 		}
 		if !full {
 			break
@@ -658,6 +642,57 @@ func renderBodyWindow(headerLines []string, sections []noteSection, total int, o
 		result.NextOffset = lastLine + 1
 	}
 	return result
+}
+
+// emptySectionVisible 判断空面的逻辑锚点是否落在当前窗口内：
+// 末窗口额外包含紧邻正文末尾的空面，保证整篇读完时空面不被漏掉。
+func emptySectionVisible(anchor int, offset int, windowEnd int, total int, finalWindow bool) bool {
+	if anchor < offset {
+		return false
+	}
+	if anchor <= windowEnd {
+		return true
+	}
+	return finalWindow && anchor <= total+1
+}
+
+// appendSectionContent 追加一个面在窗口内的正文行；返回最后写入的全局行号与是否完整写入。
+func appendSectionContent(packer *linePacker, section noteSection, interStart int, interEnd int, result *bodyWindow, blankOnly *bool) (int, bool) {
+	lastLine := interStart - 1
+	for global := interStart; global <= interEnd; global++ {
+		line := section.lines[global-section.startLine]
+		if !packer.tryAppend(line) {
+			return lastLine, false
+		}
+		result.Returned++
+		if *blankOnly && strings.TrimSpace(line) != "" {
+			*blankOnly = false
+		}
+		result.rawLines = append(result.rawLines, line)
+		lastLine = global
+	}
+	return lastLine, true
+}
+
+// renderEmptyBodyWindow 渲染空笔记或越界窗口：
+// 空笔记仍逐个渲染空面段落头，保证面标题数与面总数一致；
+// 结束语装不下说明预算连「无正文可读」都表达不了，按预算过小快速失败。
+func renderEmptyBodyWindow(packer *linePacker, headerLines []string, sections []noteSection, total int, offset int, limit int, budget int, emptyBodyText string) bodyWindow {
+	if total > 0 {
+		if !packer.tryAppend(outOfRangeText(total, offset)) {
+			return budgetWindowFailure(headerLines, sections, total, offset, limit, budget)
+		}
+		return bodyWindow{Body: packer.text()}
+	}
+	for _, section := range sections {
+		if !packer.tryAppend(sectionHeader(section, len(sections), false)) || !packer.tryAppend("（空）") {
+			return budgetWindowFailure(headerLines, sections, total, offset, limit, budget)
+		}
+	}
+	if !packer.tryAppend(emptyBodyText) {
+		return budgetWindowFailure(headerLines, sections, total, offset, limit, budget)
+	}
+	return bodyWindow{Body: packer.text()}
 }
 
 // outOfRangeText 是 offset 超出正文范围时的明确说明：写出总行数与请求起点。

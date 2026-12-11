@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -38,7 +39,7 @@ func extractDelimitedPreviewTable(source string, ext string) ([][]string, error)
 	rows := [][]string{}
 	for len(rows) < maxDocumentPreviewLines {
 		record, err := r.Read()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -71,7 +72,7 @@ func extractPPTXPreviewLines(source string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer archive.Close()
+	defer func() { _ = archive.Close() }()
 	files := []*zip.File{}
 	for _, file := range archive.File {
 		name := strings.ToLower(file.Name)
@@ -98,7 +99,7 @@ func extractXLSXPreviewTable(source string) ([][]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer archive.Close()
+	defer func() { _ = archive.Close() }()
 	sharedStrings := []string{}
 	if text, err := readZipEntryFromOpenArchive(&archive.Reader, "xl/sharedStrings.xml", 2*1024*1024); err == nil {
 		sharedStrings = extractXMLTexts(text)
@@ -124,60 +125,86 @@ func extractXLSXPreviewTable(source string) ([][]string, error) {
 
 func parseXLSXSheetPreview(sheetXML string, sharedStrings []string) [][]string {
 	decoder := xml.NewDecoder(strings.NewReader(sheetXML))
-	rows := [][]string{}
-	var currentRow []string
-	var inCell bool
-	var cellType string
-	var cellValue strings.Builder
-	for {
+	parser := xlsxSheetPreviewParser{sharedStrings: sharedStrings, rows: [][]string{}}
+	for !parser.done {
 		tok, err := decoder.Token()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
 			break
 		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			switch t.Name.Local {
-			case "row":
-				currentRow = []string{}
-			case "c":
-				inCell = true
-				cellType = ""
-				cellValue.Reset()
-				for _, attr := range t.Attr {
-					if attr.Name.Local == "t" {
-						cellType = attr.Value
-					}
-				}
-			}
-		case xml.CharData:
-			if inCell {
-				cellValue.Write([]byte(t))
-			}
-		case xml.EndElement:
-			switch t.Name.Local {
-			case "c":
-				value := strings.TrimSpace(cellValue.String())
-				if cellType == "s" {
-					if idx, err := strconv.Atoi(value); err == nil && idx >= 0 && idx < len(sharedStrings) {
-						value = sharedStrings[idx]
-					}
-				}
-				currentRow = append(currentRow, value)
-				inCell = false
-			case "row":
-				if len(currentRow) > 0 {
-					rows = append(rows, normalizeTableRow(currentRow))
-				}
-				if len(rows) >= maxDocumentPreviewLines {
-					return rows
-				}
+		parser.consume(tok)
+	}
+	return parser.rows
+}
+
+// xlsxSheetPreviewParser 在流式 XML 解析中维护行、单元格与共享字符串状态。
+type xlsxSheetPreviewParser struct {
+	sharedStrings []string
+	rows          [][]string
+	currentRow    []string
+	inCell        bool
+	cellType      string
+	cellValue     strings.Builder
+	done          bool
+}
+
+func (parser *xlsxSheetPreviewParser) consume(tok xml.Token) {
+	switch t := tok.(type) {
+	case xml.StartElement:
+		parser.startElement(t)
+	case xml.CharData:
+		if parser.inCell {
+			parser.cellValue.Write([]byte(t))
+		}
+	case xml.EndElement:
+		parser.endElement(t)
+	}
+}
+
+func (parser *xlsxSheetPreviewParser) startElement(t xml.StartElement) {
+	switch t.Name.Local {
+	case "row":
+		parser.currentRow = []string{}
+	case "c":
+		parser.inCell = true
+		parser.cellType = ""
+		parser.cellValue.Reset()
+		for _, attr := range t.Attr {
+			if attr.Name.Local == "t" {
+				parser.cellType = attr.Value
 			}
 		}
 	}
-	return rows
+}
+
+func (parser *xlsxSheetPreviewParser) endElement(t xml.EndElement) {
+	switch t.Name.Local {
+	case "c":
+		value := strings.TrimSpace(parser.cellValue.String())
+		if parser.cellType == "s" {
+			value = parser.sharedString(value)
+		}
+		parser.currentRow = append(parser.currentRow, value)
+		parser.inCell = false
+	case "row":
+		if len(parser.currentRow) > 0 {
+			parser.rows = append(parser.rows, normalizeTableRow(parser.currentRow))
+		}
+		if len(parser.rows) >= maxDocumentPreviewLines {
+			parser.done = true
+		}
+	}
+}
+
+// sharedString 把共享字符串索引解析为文本；越界或非法索引保留原值。
+func (parser *xlsxSheetPreviewParser) sharedString(value string) string {
+	idx, err := strconv.Atoi(value)
+	if err == nil && idx >= 0 && idx < len(parser.sharedStrings) {
+		return parser.sharedStrings[idx]
+	}
+	return value
 }
 
 func readFilePrefix(path string, limit int64) ([]byte, error) {
@@ -185,7 +212,7 @@ func readFilePrefix(path string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	return io.ReadAll(io.LimitReader(file, limit))
 }
 
@@ -194,7 +221,7 @@ func readZipEntry(source string, entryName string, limit int64) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	defer archive.Close()
+	defer func() { _ = archive.Close() }()
 	return readZipEntryFromOpenArchive(&archive.Reader, entryName, limit)
 }
 
@@ -212,7 +239,7 @@ func readZipText(file *zip.File, limit int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	data, err := io.ReadAll(io.LimitReader(r, limit))
 	if err != nil {
 		return "", err
@@ -236,7 +263,7 @@ func extractXMLTexts(raw string) []string {
 	texts := []string{}
 	for {
 		tok, err := decoder.Token()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -257,7 +284,7 @@ func firstXMLTextByLocalName(raw string, localName string) string {
 	inTarget := false
 	for {
 		tok, err := decoder.Token()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

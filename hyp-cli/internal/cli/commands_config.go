@@ -113,7 +113,7 @@ func runConfigShow(args []string, ioStreams IO) int {
 			b.WriteString(configIncompleteNotice(completeness) + "\n")
 		}
 	}
-	b.WriteString(fmt.Sprintf("[hyp] action=config_show repo=local exists=%t repos=%d", exists, len(cfg.Repos)))
+	fmt.Fprintf(&b, "[hyp] action=config_show repo=local exists=%t repos=%d", exists, len(cfg.Repos))
 
 	// 元数据严禁泄露原始访问钥匙。
 	safeRepos := make([]map[string]any, 0, len(cfg.Repos))
@@ -322,7 +322,7 @@ func runRepoAdd(args []string, ioStreams IO) int {
 	if containsString(warnings, "ENDPOINT_MISSING") {
 		b.WriteString("⚠ 尚未配置访问地址（endpoint），请运行 hyp config set --endpoint <地址> 后再使用远端命令\n")
 	}
-	b.WriteString(fmt.Sprintf("[hyp] action=repo_add repo=local id=%s count=%d", id, len(cfg.Repos)))
+	fmt.Fprintf(&b, "[hyp] action=repo_add repo=local id=%s count=%d", id, len(cfg.Repos))
 	return writeCoreOutput(ioStreams, hypcore.ExecutionOutput{
 		Status:  hypcore.StatusSuccess,
 		Content: b.String(),
@@ -421,7 +421,7 @@ func runRepoRemove(args []string, ioStreams IO) int {
 	if len(warnings) > 0 {
 		b.WriteString(configIncompleteNotice(completeness) + "\n")
 	}
-	b.WriteString(fmt.Sprintf("[hyp] action=repo_remove repo=local id=%s count=%d", id, len(cfg.Repos)))
+	fmt.Fprintf(&b, "[hyp] action=repo_remove repo=local id=%s count=%d", id, len(cfg.Repos))
 	return writeCoreOutput(ioStreams, hypcore.ExecutionOutput{
 		Status:  hypcore.StatusSuccess,
 		Content: b.String(),
@@ -445,7 +445,7 @@ func displayOrEmpty(value string) string {
 }
 
 func printConfigHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp config - 管理便携数据目录与配置
+	writeText(w, `hyp config - 管理便携数据目录与配置
 
 用法:
   hyp config path
@@ -464,7 +464,7 @@ func printConfigHelp(w io.Writer) {
 }
 
 func printConfigPathHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp config path - 输出数据目录与配置文件路径
+	writeText(w, `hyp config path - 输出数据目录与配置文件路径
 
 用法:
   hyp config path [--data-dir <DIR>]
@@ -486,7 +486,7 @@ func printConfigPathHelp(w io.Writer) {
 }
 
 func printConfigShowHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp config show - 查看当前便携配置（永不输出访问钥匙原文）
+	writeText(w, `hyp config show - 查看当前便携配置（永不输出访问钥匙原文）
 
 用法:
   hyp config show [--data-dir <DIR>]
@@ -508,7 +508,7 @@ func printConfigShowHelp(w io.Writer) {
 }
 
 func printConfigSetHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp config set - 修改访问地址与单次输出字符上限
+	writeText(w, `hyp config set - 修改访问地址与单次输出字符上限
 
 用法:
   hyp config set [--endpoint <URL>] [--max-output-chars <N>] [--data-dir <DIR>]
@@ -531,7 +531,7 @@ func printConfigSetHelp(w io.Writer) {
 }
 
 func printRepoHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp repo - 管理已注册仓库条目（本地配置，不泄露访问钥匙）
+	writeText(w, `hyp repo - 管理已注册仓库条目（本地配置，不泄露访问钥匙）
 
 用法:
   hyp repo list
@@ -549,7 +549,7 @@ func printRepoHelp(w io.Writer) {
 }
 
 func printRepoListHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp repo list - 查看已注册仓库条目（纯本地，不访问 HyperCortex）
+	writeText(w, `hyp repo list - 查看已注册仓库条目（纯本地，不访问 HyperCortex）
 
 用法:
   hyp repo list [--data-dir <DIR>]
@@ -568,7 +568,7 @@ func printRepoListHelp(w io.Writer) {
 }
 
 func printRepoAddHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp repo add - 注册或更新一个仓库条目
+	writeText(w, `hyp repo add - 注册或更新一个仓库条目
 
 用法:
   hyp repo add --id <ID> --key <KEY> [--desc <DESC>] [--data-dir <DIR>]
@@ -589,7 +589,7 @@ func printRepoAddHelp(w io.Writer) {
 }
 
 func printRepoRemoveHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp repo remove - 移除一个仓库条目（别名：rm，只改本地配置）
+	writeText(w, `hyp repo remove - 移除一个仓库条目（别名：rm，只改本地配置）
 
 用法:
   hyp repo remove --id <ID> [--data-dir <DIR>]

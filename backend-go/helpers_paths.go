@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
@@ -107,27 +106,4 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	return nil
-}
-
-func listDir(path string) ([]fileEntry, error) {
-	if err := os.MkdirAll(path, 0o755); err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]fileEntry, 0, len(entries))
-	for _, entry := range entries {
-		info, _ := entry.Info()
-		var size int64
-		var modified float64
-		if info != nil {
-			size = info.Size()
-			modified = float64(info.ModTime().UnixMilli())
-		}
-		out = append(out, fileEntry{Name: entry.Name(), IsDirectory: entry.IsDir(), IsFile: !entry.IsDir(), Size: size, ModifiedMs: modified})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
 }

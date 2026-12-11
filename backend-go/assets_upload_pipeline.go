@@ -163,6 +163,25 @@ func (svc *service) runAssetUploadPipeline(scope string, inputs []assetUploadFil
 		return nil, err
 	}
 
+	prepared, err := svc.prepareAssetUploadFiles(scope, stagingDir, inputs, task)
+	if err != nil {
+		return nil, err
+	}
+	if task != nil {
+		if err := waitAssetUploadCommit(task); err != nil {
+			cleanupPreparedUploadFiles(prepared)
+			return nil, err
+		}
+	}
+
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+
+	return svc.commitAssetUploadFiles(scope, prepared, task)
+}
+
+// prepareAssetUploadFiles 逐个准备上传文件：任一失败即清理已准备的文件并返回错误。
+func (svc *service) prepareAssetUploadFiles(scope string, stagingDir string, inputs []assetUploadFileInput, task *assetUploadTask) ([]preparedAssetUploadFile, error) {
 	prepared := []preparedAssetUploadFile{}
 	for index, input := range inputs {
 		item, err := svc.prepareAssetUploadFile(scope, stagingDir, input, task, index)
@@ -175,20 +194,19 @@ func (svc *service) runAssetUploadPipeline(scope string, inputs []assetUploadFil
 		}
 		prepared = append(prepared, item)
 	}
-	if task != nil {
-		if err := task.waitIfPausedOrCanceled(); err != nil {
-			cleanupPreparedUploadFiles(prepared)
-			return nil, err
-		}
-		if err := task.beginCommit(); err != nil {
-			cleanupPreparedUploadFiles(prepared)
-			return nil, err
-		}
+	return prepared, nil
+}
+
+// waitAssetUploadCommit 等待任务离开暂停/取消态并进入提交阶段。
+func waitAssetUploadCommit(task *assetUploadTask) error {
+	if err := task.waitIfPausedOrCanceled(); err != nil {
+		return err
 	}
+	return task.beginCommit()
+}
 
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-
+// commitAssetUploadFiles 在持有服务锁的前提下把已准备文件落盘并刷新附件索引。
+func (svc *service) commitAssetUploadFiles(scope string, prepared []preparedAssetUploadFile, task *assetUploadTask) ([]resourceRef, error) {
 	idx, err := svc.ensureAssetIndex(scope)
 	if err != nil {
 		cleanupPreparedUploadFiles(prepared)
@@ -198,57 +216,15 @@ func (svc *service) runAssetUploadPipeline(scope string, inputs []assetUploadFil
 	createdTargets := []string{}
 	committedTargets := map[string]bool{}
 	committed := false
-	defer func() {
-		cleanupPreparedUploadFiles(prepared)
-		if !committed {
-			for _, target := range createdTargets {
-				_ = os.Remove(target)
-			}
-		}
-	}()
+	defer cleanupUncommittedAssetUploads(prepared, &createdTargets, &committed)
 
 	out := make([]resourceRef, 0, len(prepared))
 	committedFiles := make([]committedAssetUploadFile, 0, len(prepared))
 	for _, item := range prepared {
-		if !item.existed {
-			if committedTargets[item.targetPath] || exists(item.targetPath) {
-				_ = os.Remove(item.tempPath)
-			} else {
-				if err := ensureParent(item.targetPath); err != nil {
-					return nil, err
-				}
-				if err := os.Rename(item.tempPath, item.targetPath); err != nil {
-					return nil, err
-				}
-				createdTargets = append(createdTargets, item.targetPath)
-				committedTargets[item.targetPath] = true
-			}
+		if err := commitPreparedUploadFile(item, &createdTargets, committedTargets); err != nil {
+			return nil, err
 		}
-
-		previous := idx.Assets[item.fileName]
-		// 展示名语义：调用方显式提交的展示名是本次上传的明确意图，必须生效；
-		// 未显式提交时沿用已有展示名（新建档案则采用来源文件名回落值），
-		// 绝不用回落值悄悄覆盖用户此前设置的展示名。
-		displayName := firstNonEmpty(previous.DisplayName, item.displayName)
-		if item.explicitDisplayName {
-			displayName = item.displayName
-		}
-		entry := newAssetMetadata(assetIndexEntry{
-			AssetID:      item.assetID,
-			Ext:          item.ext,
-			Path:         item.relPath,
-			Kind:         item.kind,
-			Mime:         item.mimeType,
-			Size:         item.size,
-			CreatedAtMs:  previous.CreatedAtMs,
-			UploadedAtMs: firstPositiveMs(previous.UploadedAtMs, commitMs),
-			UpdatedAtMs:  commitMs,
-			ModifiedMs:   item.modifiedMs,
-			SourceName:   firstNonEmpty(previous.SourceName, item.sourceName),
-			DisplayName:  displayName,
-			Remark:       previous.Remark,
-			Tags:         previous.Tags,
-		})
+		entry := newUploadedAssetEntry(idx.Assets[item.fileName], item, commitMs)
 		idx.Assets[item.fileName] = entry
 		// 引用名以持久化档案为准（含规范化后的展示名）：调用方据它判断「这次上传叫什么名字」，
 		// 返回值与后续 search_assets / update_asset_metadata 看到的必须是同一个名字。
@@ -268,6 +244,61 @@ func (svc *service) runAssetUploadPipeline(scope string, inputs []assetUploadFil
 		}
 	}
 	return out, nil
+}
+
+// cleanupUncommittedAssetUploads 清理暂存输入；提交未完成时同时删除本次新建的目标文件。
+func cleanupUncommittedAssetUploads(prepared []preparedAssetUploadFile, createdTargets *[]string, committed *bool) {
+	cleanupPreparedUploadFiles(prepared)
+	if *committed {
+		return
+	}
+	for _, target := range *createdTargets {
+		_ = os.Remove(target)
+	}
+}
+
+// commitPreparedUploadFile 把单个已准备文件落到目标路径；已存在内容按去重语义复用。
+func commitPreparedUploadFile(item preparedAssetUploadFile, createdTargets *[]string, committedTargets map[string]bool) error {
+	if item.existed {
+		return nil
+	}
+	if committedTargets[item.targetPath] || exists(item.targetPath) {
+		_ = os.Remove(item.tempPath)
+		return nil
+	}
+	if err := ensureParent(item.targetPath); err != nil {
+		return err
+	}
+	if err := os.Rename(item.tempPath, item.targetPath); err != nil {
+		return err
+	}
+	*createdTargets = append(*createdTargets, item.targetPath)
+	committedTargets[item.targetPath] = true
+	return nil
+}
+
+// newUploadedAssetEntry 生成上传后的附件档案：显式展示名必须生效，未提交时沿用既有展示名。
+func newUploadedAssetEntry(previous assetIndexEntry, item preparedAssetUploadFile, commitMs float64) assetIndexEntry {
+	displayName := firstNonEmpty(previous.DisplayName, item.displayName)
+	if item.explicitDisplayName {
+		displayName = item.displayName
+	}
+	return newAssetMetadata(assetIndexEntry{
+		AssetID:      item.assetID,
+		Ext:          item.ext,
+		Path:         item.relPath,
+		Kind:         item.kind,
+		Mime:         item.mimeType,
+		Size:         item.size,
+		CreatedAtMs:  previous.CreatedAtMs,
+		UploadedAtMs: firstPositiveMs(previous.UploadedAtMs, commitMs),
+		UpdatedAtMs:  commitMs,
+		ModifiedMs:   item.modifiedMs,
+		SourceName:   firstNonEmpty(previous.SourceName, item.sourceName),
+		DisplayName:  displayName,
+		Remark:       previous.Remark,
+		Tags:         previous.Tags,
+	})
 }
 
 func (svc *service) prepareAssetUploadFile(scope string, stagingDir string, input assetUploadFileInput, task *assetUploadTask, fileIndex int) (preparedAssetUploadFile, error) {
@@ -300,7 +331,7 @@ func (svc *service) prepareAssetUploadFile(scope string, stagingDir string, inpu
 	if err != nil {
 		return preparedAssetUploadFile{}, err
 	}
-	defer source.Close()
+	defer func() { _ = source.Close() }()
 
 	sourceName := strings.TrimSpace(input.Name)
 	if sourceName == "" {

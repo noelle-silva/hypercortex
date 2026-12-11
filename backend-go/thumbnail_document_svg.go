@@ -87,7 +87,7 @@ func renderDocumentPageThumbnailSVG(model documentThumbnailModel, width int, hei
 		}
 		w := pageW - 42 - float64(i%2)*24
 		if line != "" {
-			lines.WriteString(fmt.Sprintf(`<rect x="%g" y="%g" width="%g" height="5" rx="2.5" fill="#cbd5e1"/>`, pageX+22, y, w))
+			fmt.Fprintf(&lines, `<rect x="%g" y="%g" width="%g" height="5" rx="2.5" fill="#cbd5e1"/>`, pageX+22, y, w)
 		}
 	}
 	return fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" role="img" aria-label="%s 文档封面缩略图">
@@ -115,7 +115,7 @@ func renderSVGLines(lines []string, x float64, y float64, width float64, height 
 			break
 		}
 		text := ellipsisRunes(line, maxInt(18, int(width/7)))
-		b.WriteString(fmt.Sprintf(`<text x="%g" y="%g" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, Microsoft YaHei, monospace" font-size="10.5" font-weight="700" fill="#334155">%s</text>`, x, cy, escapeXML(text)))
+		fmt.Fprintf(&b, `<text x="%g" y="%g" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, Microsoft YaHei, monospace" font-size="10.5" font-weight="700" fill="#334155">%s</text>`, x, cy, escapeXML(text))
 		b.WriteByte('\n')
 	}
 	return b.String()
@@ -153,8 +153,8 @@ func renderSVGTable(table [][]string, x float64, y float64, width float64, heigh
 			if c < len(row) {
 				value = row[c]
 			}
-			b.WriteString(fmt.Sprintf(`<rect x="%g" y="%g" width="%g" height="%g" rx="3" fill="%s" stroke="#e2e8f0"/>`, cx, cy, cellW-2, cellH-2, fill))
-			b.WriteString(fmt.Sprintf(`<text x="%g" y="%g" font-family="Inter, Microsoft YaHei, sans-serif" font-size="9" font-weight="800" fill="#334155">%s</text>`, cx+5, cy+12, escapeXML(ellipsisRunes(value, maxInt(4, int(cellW/7))))))
+			fmt.Fprintf(&b, `<rect x="%g" y="%g" width="%g" height="%g" rx="3" fill="%s" stroke="#e2e8f0"/>`, cx, cy, cellW-2, cellH-2, fill)
+			fmt.Fprintf(&b, `<text x="%g" y="%g" font-family="Inter, Microsoft YaHei, sans-serif" font-size="9" font-weight="800" fill="#334155">%s</text>`, cx+5, cy+12, escapeXML(ellipsisRunes(value, maxInt(4, int(cellW/7)))))
 		}
 	}
 	return b.String()
