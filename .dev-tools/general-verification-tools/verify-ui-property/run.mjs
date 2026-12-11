@@ -314,7 +314,9 @@ async function uiPropertyFlow(page, config) {
   const initFailureDialog = page.getByRole('dialog').filter({ hasText: '初始化失败' })
   const searchButton = page.locator('button[aria-label="搜索"]')
   const searchInput = page.locator('input[placeholder^="搜索笔记"]')
-  const pageOverlay = page.locator('[role="dialog"][aria-label="页面浮层"]')
+  // MUI Dialog 把外部 aria-label 放在模态根节点，role="dialog" 在内部纸面；
+  // 用模态根节点的标签探测浮层开合，避免把两者要求在同一元素上。
+  const pageOverlay = page.locator('[aria-label="页面浮层"]')
   const repoMenu = page.getByRole('menu')
 
   const assertWorkspaceReady = async (label, timeoutMs = 60000) => {
