@@ -69,7 +69,6 @@ export const CodeMirrorCodeEditor = React.memo(function CodeMirrorCodeEditor({
       viewRef.current = null
       view.destroy()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   React.useEffect(() => {

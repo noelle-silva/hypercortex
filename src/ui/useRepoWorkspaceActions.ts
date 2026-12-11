@@ -277,7 +277,6 @@ export function useRepoWorkspaceActions(state: RepoWorkspaceState) {
     trashEnabled,
     allNotes,
     openNoteTabs,
-    favoritesDoc,
     favoritesDocRef,
     handleFavoritesDocChange,
     draftIdentity,

@@ -51,7 +51,7 @@ export function normalizeLayout(rect: GridRect, maxCols: number = DEFAULT_MAX_CO
   const cols = Number.isFinite(maxCols) ? Math.max(1, Math.floor(maxCols)) : DEFAULT_MAX_COLS
 
   let x = Number.isFinite(rect.x) ? Math.max(0, Math.floor(rect.x)) : 0
-  let y = Number.isFinite(rect.y) ? Math.max(0, Math.floor(rect.y)) : 0
+  const y = Number.isFinite(rect.y) ? Math.max(0, Math.floor(rect.y)) : 0
   let w = Number.isFinite(rect.w) ? Math.max(1, Math.floor(rect.w)) : 1
   const h = Number.isFinite(rect.h) ? Math.max(1, Math.floor(rect.h)) : 1
 

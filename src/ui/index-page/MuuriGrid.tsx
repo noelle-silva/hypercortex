@@ -181,11 +181,6 @@ export function MuuriGrid(props: Props): React.ReactNode {
     [containerWidth, getLayout, refs],
   )
 
-  const layoutSignature = React.useMemo(
-    () => renderedItems.map(({ ref, layout, frame }) => `${ref.id}:${layout.x},${layout.y},${layout.w},${layout.h}:${Math.round(frame.width)}x${Math.round(frame.height)}`).join('|'),
-    [renderedItems],
-  )
-
   const positionSignature = React.useMemo(
     () => renderedItems.map(({ ref, layout }) => `${ref.id}:${layout.x},${layout.y}`).join('|'),
     [renderedItems],

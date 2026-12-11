@@ -1,0 +1,41 @@
+# gitleaks 配置：在默认规则集之上，仅排除非源码的构建、依赖、缓存与运行产物。
+# 测试源码不得整目录放行；确需放行的单点误报必须在下方以精确路径 + 精确字面量声明。
+[extend]
+useDefault = true
+
+# 说明：gitleaks 8.30 起禁止同时使用已弃用的 [allowlist] 与 [[allowlists]]，
+# 因此全局目录排除同样使用 [[allowlists]] 表；排除范围与语义保持不变。
+[[allowlists]]
+description = "仅排除非源码的构建/依赖/缓存/运行目录与二进制文件"
+paths = [
+  '''(^|[\\/])node_modules([\\/]|$)''',
+  '''(^|[\\/])src-tauri[\\/]target([\\/]|$)''',
+  '''(^|[\\/])src-tauri[\\/]binaries([\\/]|$)''',
+  '''(^|[\\/])dist([\\/]|$)''',
+  '''(^|[\\/])dist-ssr([\\/]|$)''',
+  '''(^|[\\/])dist-app([\\/]|$)''',
+  '''(^|[\\/])\.tmp([\\/]|$)''',
+  '''(^|[\\/])\.vite([\\/]|$)''',
+  '''(^|[\\/])\.vite-temp([\\/]|$)''',
+  '''(^|[\\/])\.vitest-cache([\\/]|$)''',
+  '''(^|[\\/])\.cache([\\/]|$)''',
+  '''(^|[\\/])\.worktrees([\\/]|$)''',
+  '''(^|[\\/])data([\\/]|$)''',
+  '''(^|[\\/])webview2([\\/]|$)''',
+  '''(^|[\\/])hyp-cli[\\/]hyp-data([\\/]|$)''',
+  '''(^|[\\/])hyp-cli[\\/]dist([\\/]|$)''',
+]
+regexes = [
+  '''(?i)\.exe$''',
+  '''(?i)\.dll$''',
+  '''(?i)\.tsbuildinfo$''',
+]
+
+# 已知测试误报的最小放行：backend-go/access_test.go 用 "0123456789abcdef" 校验
+# 64 位十六进制字符集，会被 generic-api-key 规则误判。仅放行该文件中的该字面量，
+# 严禁放行整个测试目录或整个文件。condition = "AND" 保证路径与字面量必须同时命中。
+[[allowlists]]
+description = "backend-go/access_test.go 的十六进制字符集校验串误报"
+condition = "AND"
+paths = ['''(^|[\\/])backend-go[\\/]access_test\.go$''']
+regexes = ['''0123456789abcdef''']

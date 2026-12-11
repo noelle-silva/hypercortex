@@ -145,7 +145,6 @@ export function IndexPage(props: Props): React.ReactNode {
   const { gridRef, draggingRefId, dropIndicatorLayout, getPreviewLayout, beginResize, previewDragLayout, commitDragPreview, cancelDragPreview, handleDragStateChange, isResizingRef } = useIndexLayoutEditor({
     refs,
     doc,
-    currentFolderId,
     onDocChange,
   })
 

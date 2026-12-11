@@ -92,7 +92,6 @@ export function RepoWorkspace(props: RepoWorkspaceProps) {
                   workspaces={o.workspaces.map(w => ({ id: w.id, title: w.title }))}
                   activeWorkspaceId={o.activeWorkspaceId}
                   tabGroups={o.tabGrouping.groups}
-                  tabGroupByTabKey={o.tabGrouping.byTabKey}
                   onToggleTabsCollapsed={o.toggleTabsCollapsed}
                   onToggleTabsMode={o.toggleTabsMode}
                   onCreateDraftNote={o.handleCreateDraftNote}
@@ -108,8 +107,6 @@ export function RepoWorkspace(props: RepoWorkspaceProps) {
                   onCloseAssetTab={o.handleCloseAssetTab}
                   onNoteContextMenu={o.handleWorkspaceNoteContextMenu}
                   onAssetContextMenu={o.handleWorkspaceAssetContextMenu}
-                  onAssignTabToGroup={o.handleAssignTabToGroup}
-                  onUnassignTabFromGroup={o.handleUnassignTabFromGroup}
                   onToggleGroupCollapsed={o.handleToggleGroupCollapsed}
                   onRenameGroup={o.handleRenameGroup}
                   onSetGroupColor={o.handleSetGroupColor}

@@ -54,29 +54,6 @@ export type OpenTabsPanelRowsParams = {
   sortableDnd: ReturnType<typeof useOpenTabsSortableDnd>
 }
 
-function DndInsertCursor(props: { pos: 'before' | 'after'; color?: string }) {
-  const { pos, color } = props
-  const top = pos === 'before' ? 0 : 'auto'
-  const bottom = pos === 'after' ? 0 : 'auto'
-  return (
-    <Box
-      aria-hidden
-      sx={{
-        position: 'absolute',
-        left: 10,
-        right: 8,
-        top,
-        bottom,
-        height: 2,
-        borderRadius: 999,
-        bgcolor: color || 'var(--hc-primary)',
-        boxShadow: '0 0 0 2px rgba(255,255,255,.92)',
-        pointerEvents: 'none',
-      }}
-    />
-  )
-}
-
 export function TopLevelDropSlot(props: { index: number; active: boolean }) {
   const { index, active } = props
   return (

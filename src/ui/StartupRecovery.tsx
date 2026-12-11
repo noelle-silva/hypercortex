@@ -6,7 +6,7 @@ import StorageRoundedIcon from '@mui/icons-material/StorageRounded'
 import { Box, Button, CircularProgress, CssBaseline, GlobalStyles, Paper, ThemeProvider, Typography } from '@mui/material'
 import type { DataDirStatus } from '../gateway/types'
 import { StandaloneWindowControls, type WindowControlActions } from './StandaloneWindowControls'
-import { lineFreeComponentOverrides, softButtonSx } from './pluginUiStyles'
+import { softButtonSx } from './pluginUiStyles'
 import { colorPresetCssVars, createHyperCortexTheme, getColorPreset, DEFAULT_COLOR_PRESET_ID } from './colorPresets'
 
 export type StartupRecoveryPhase = 'starting' | 'failed'

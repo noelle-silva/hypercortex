@@ -30,7 +30,6 @@ type Params = {
   trashEnabled: boolean
   allNotes: NoteMeta[]
   openNoteTabs: NoteMeta[]
-  favoritesDoc: HyperCortexFavoritesDocV1 | null
   favoritesDocRef: React.MutableRefObject<HyperCortexFavoritesDocV1 | null>
   handleFavoritesDocChange: (nextDoc: HyperCortexFavoritesDocV1) => void
   draftIdentity: DraftIdentity
@@ -80,7 +79,6 @@ export function useNoteSessions(params: Params) {
     trashEnabled,
     allNotes,
     openNoteTabs,
-    favoritesDoc,
     favoritesDocRef,
     handleFavoritesDocChange,
     draftIdentity,
@@ -160,22 +158,18 @@ export function useNoteSessions(params: Params) {
         return
       }
 
-      try {
-        if (payload.mode === 'trash') await gateway.trash.moveNoteToTrash('library', note, payload.refs)
-        else await gateway.trash.permanentlyDeleteNoteDir('library', nid, note.dir)
+      // 失败向上抛出：由调用方保留确认界面并提示，避免「删除失败但对话框已关」。
+      if (payload.mode === 'trash') await gateway.trash.moveNoteToTrash('library', note, payload.refs)
+      else await gateway.trash.permanentlyDeleteNoteDir('library', nid, note.dir)
 
-        closeTabKeysDirectRef.current([noteTabKey(nid)])
-        setNoteIndex(prev => {
-          const current = prev || { version: 1, notes: {} }
-          const nextNotes = { ...(current.notes || {}) }
-          delete nextNotes[nid]
-          return { ...current, notes: nextNotes }
-        })
-        bumpRefRelationsEpoch()
-      } catch (e: any) {
-        // 失败向上抛出：由调用方保留确认界面并提示，避免「删除失败但对话框已关」。
-        throw e
-      }
+      closeTabKeysDirectRef.current([noteTabKey(nid)])
+      setNoteIndex(prev => {
+        const current = prev || { version: 1, notes: {} }
+        const nextNotes = { ...(current.notes || {}) }
+        delete nextNotes[nid]
+        return { ...current, notes: nextNotes }
+      })
+      bumpRefRelationsEpoch()
     },
     [bumpRefRelationsEpoch, gateway],
   )

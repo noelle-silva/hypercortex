@@ -85,7 +85,6 @@ function renderNoteRefAnchor(
 
 export function createMarkdownRenderEngine(init?: { clipboard?: ClipboardGateway; host?: Pick<HostGateway, 'toast'>; assets?: AssetsService; scope?: VaultScope }): MarkdownRenderEngine {
   let rendererPromise: Promise<void> | null = null
-  let domPurifyHooked = false
   let mermaidInited = false
   let markedConfigured = false
   const mermaidSvgCache = new Map<string, string>()
