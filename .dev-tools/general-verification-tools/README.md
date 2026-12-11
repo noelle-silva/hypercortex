@@ -11,6 +11,7 @@
 | [verify-static-lint](verify-static-lint/README.md) | 三语言统一静态检查：`tsc --noEmit`、`eslint .`、`backend-go` / `hyp-cli` 双 Go 模块 `golangci-lint`、Rust `cargo clippy -- -D warnings`；`--rust-test` 复用同一零污染保护执行 Rust 单测 | `node verify-static-lint/run.mjs` |
 | [verify-secret-scan](verify-secret-scan/README.md) | 基于 gitleaks 的静态密钥扫描，覆盖工作树、暂存区与全历史 | `node verify-secret-scan/run.mjs` |
 | [verify-ui-light](verify-ui-light/README.md) | 轻量快检档界面验收：`eucli-inst` 托管真实 Go 后台与 Vite，无头 `playwright-cli` 完成仓库创建与持久化回环 | `node verify-ui-light/run.mjs` |
+| [verify-ui-property](verify-ui-property/README.md) | 界面级随机属性探索：`eucli-inst` 托管真实后台与 Vite，无头 `playwright-cli` 按确定性伪随机序列执行多步加权交互并逐步校验硬不变量，失败留存最小复现信息 | `node verify-ui-property/run.mjs` |
 | [verify-desktop-silent](verify-desktop-silent/README.md) | 完整静默实机档验收：租约内桌面副本、Win32 隐藏窗口硬核验、真机 WebView2 CDP 运行时断言与进程树/端口清零 | `node verify-desktop-silent/run.mjs` |
 
 ## `eucli-run` 封装入口
@@ -20,7 +21,14 @@
 | 封装 | 串行动作 | 用途 |
 | --- | --- | --- |
 | `verify-static` | `atom-static-lint` → `atom-secret-scan` → `atom-version-check` | 静态检查、密钥扫描与版本一致性 |
-| `verify-unit` | `atom-test-build` → `atom-test-unit` → `atom-test-cli` → `atom-test-go` → `atom-test-rust` → `atom-test-secret-scan` | 构建脚本单测、前端单测、双 Go 模块单测、Rust 单测与密钥扫描单测 |
+| `verify-unit` | `atom-test-build` → `atom-test-unit` → `atom-test-cli` → `atom-test-go` → `atom-test-rust` → `atom-test-property` → `atom-test-secret-scan` | 构建脚本单测、前端单测、双 Go 模块单测、Rust 单测、属性测试与密钥扫描单测 |
+| `verify-ui-fast` | `atom-ui-light` → `atom-ui-property` | 轻量快检档界面验收与界面级随机属性探索 |
+| `verify-fast` | `verify-static` → `atom-test-property` → `atom-ui-light` | 静态检查、代码级属性测试与轻量界面验收的快速组合 |
+
+属性测试与随机探索相关动作：
+
+- `atom-test-property`：`pnpm run test:property`，以 `vitest.property.config.ts` 执行 `src/**/*.property.test.ts`；
+- `atom-ui-property`：`node .dev-tools/general-verification-tools/verify-ui-property/run.mjs`，界面级随机属性探索的默认 24 步入口。
 
 密钥扫描相关动作：
 
@@ -36,4 +44,4 @@ eucli-run run hypercortex verify-unit
 
 封装统一使用 `ProcessStartInfo('cmd.exe')` `/d /c` 的无插值命令形态：只按动作名从 `eucli-run.json` 取值，不做 PowerShell 变量替换，失败立即透传退出码。因此任意封装都可以安全地嵌套引用其他封装；也可在仓库根直接以 `pwsh` 执行同名动作命令完成同样演练。
 
-<!-- edm-dep: eucli-run.json @ 72a6cd031b4c -->
+<!-- edm-dep: eucli-run.json @ 2d398a15294e -->
