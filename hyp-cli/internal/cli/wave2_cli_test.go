@@ -454,11 +454,11 @@ func TestRepoMutationsReportConfigCompleteness(t *testing.T) {
 	dataDir := setupPortableData(t, "http://127.0.0.1:1")
 
 	// 移除最后一个仓库：仍以 0 退出，但给出 NO_REPOS_REGISTERED 告警。
-	code, out, errOut := runCLI([]string{"--data-dir", dataDir, "--json", "repo", "remove", "--id", "notes"}, "")
+	code, _, errOut := runCLI([]string{"--data-dir", dataDir, "--json", "repo", "remove", "--id", "notes"}, "")
 	if code != 0 {
 		t.Fatalf("remove notes => code=%d err=%q", code, errOut)
 	}
-	code, out, errOut = runCLI([]string{"--data-dir", dataDir, "--json", "repo", "remove", "--id", "work"}, "")
+	code, out, errOut := runCLI([]string{"--data-dir", dataDir, "--json", "repo", "remove", "--id", "work"}, "")
 	if code != 0 {
 		t.Fatalf("remove work => code=%d err=%q", code, errOut)
 	}

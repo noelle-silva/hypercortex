@@ -73,7 +73,7 @@ func (c *rpcClient) call(ctx context.Context, method string, params map[string]a
 	if err != nil {
 		return nil, c.requestError(err, effectiveTimeout)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxRPCResponseLen))
 	if err != nil {

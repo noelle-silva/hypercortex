@@ -262,7 +262,7 @@ func renderRefPinResult(result hypcore.RefPinResult) string {
 }
 
 func printRefHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp ref - 外部 Markdown 文档引用检查与锚定
+	writeText(w, `hyp ref - 外部 Markdown 文档引用检查与锚定
 
 用法:
   hyp ref check <目录或文件> [--strict] [--json]
@@ -283,7 +283,7 @@ func printRefHelp(w io.Writer) {
 }
 
 func printRefCheckHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp ref check - 扫描本地 Markdown 文档并核对 hyp-ref 引用（纯只读）
+	writeText(w, `hyp ref check - 扫描本地 Markdown 文档并核对 hyp-ref 引用（纯只读）
 
 用法:
   hyp ref check <目录或文件> [--strict] [--timeout-ms <N>] [--data-dir <DIR>] [--json]
@@ -317,7 +317,7 @@ func printRefCheckHelp(w io.Writer) {
 }
 
 func printRefPinHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp ref pin - 确认笔记存在后，向文档追加或原地更新 hyp-ref 注释
+	writeText(w, `hyp ref pin - 确认笔记存在后，向文档追加或原地更新 hyp-ref 注释
 
 用法:
   hyp ref pin <文档> -r <仓库id> --note-id <ID> [--with-version] [--dry-run] [--json]

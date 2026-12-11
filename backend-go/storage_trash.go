@@ -471,7 +471,8 @@ func (svc *service) permanentlyDeleteTrashItemByValue(scope string, item trashIt
 }
 
 func (svc *service) maybeAutoCleanupTrash(scope string, days float64) (any, error) {
-	if repoScopeOrError(scope) != nil || days <= 0 {
+	// 自动清理只对仓库数据域有意义：非仓库域没有回收站，按无操作处理。
+	if !isRepoID(scope) || days <= 0 {
 		return map[string]int{"deletedCount": 0}, nil
 	}
 	items, err := svc.listTrash(scope)

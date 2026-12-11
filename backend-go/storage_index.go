@@ -93,7 +93,10 @@ func (svc *service) loadRefIndex(scope string) (noteRefIndex, error) {
 	}
 	idx := noteRefIndex{}
 	if err := readJSONFile(path, &idx); err != nil {
-		return noteRefIndex{}, nil
+		if errors.Is(err, os.ErrNotExist) {
+			return noteRefIndex{}, nil
+		}
+		return nil, err
 	}
 	return normalizeRefIndex(idx), nil
 }

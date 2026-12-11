@@ -199,7 +199,7 @@ func (svc *service) failMigration(id string, fromVersion int, toVersion int, cau
 		RecoveryDir:   recoveryDir,
 	}
 	if err := writeJSONFile(filepath.Join(recoveryDir, migrationRecoveryFile), doc); err != nil {
-		return fmt.Errorf("数据升级失败：%w；写入恢复信息失败: %v", cause, err)
+		return fmt.Errorf("数据升级失败：%w；写入恢复信息失败: %w", cause, err)
 	}
 	return fmt.Errorf("数据升级失败：%w", cause)
 }

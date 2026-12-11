@@ -38,7 +38,7 @@ func runTrashGroup(ctx context.Context, args []string, ioStreams IO) int {
 }
 
 func printTrashHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp trash - 回收站只读查看
+	writeText(w, `hyp trash - 回收站只读查看
 
 用法:
   hyp trash list
@@ -52,7 +52,7 @@ func printTrashHelp(w io.Writer) {
 }
 
 func printTrashListHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp trash list - 查看回收站条目（只读）
+	writeText(w, `hyp trash list - 查看回收站条目（只读）
 
 用法:
   hyp trash list [--repo <ID>]

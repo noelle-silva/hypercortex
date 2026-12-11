@@ -129,13 +129,6 @@ func buildDocumentThumbnailModel(source string, spec thumbnailCacheSpec) (docume
 	return model, nil
 }
 
-func tailLines(lines []string) []string {
-	if len(lines) <= 1 {
-		return []string{}
-	}
-	return lines[1:]
-}
-
 func cleanHashedAssetTitle(base string, assetID string, ext string) string {
 	base = strings.TrimSpace(base)
 	if base == "" || strings.EqualFold(base, strings.TrimSpace(assetID)) || strings.EqualFold(base, assetKey(assetID, ext)) || isHexHashLike(base) {
@@ -150,7 +143,7 @@ func isHexHashLike(value string) bool {
 		return false
 	}
 	for _, r := range value {
-		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F') {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') {
 			return false
 		}
 	}

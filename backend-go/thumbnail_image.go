@@ -20,7 +20,7 @@ func generateImageThumbnailFile(source string, output string, width int, height 
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	src, _, err := image.Decode(file)
 	if err != nil {

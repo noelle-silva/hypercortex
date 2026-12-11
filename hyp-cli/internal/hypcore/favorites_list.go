@@ -552,112 +552,136 @@ func (s session) fillNoteTagsFromManifests(ctx context.Context, view *favoriteLi
 // 缩进规则保持既有语义：根标题是 `### 标题`，根的直接子条目不缩进；
 // 深度 d>=1 的收藏夹节点缩进 2*(d-1) 个空格，其直接子条目再多缩进一层。
 func (v *favoriteListView) render(startID string, opts favoriteListOptions) (string, int, int) {
-	var builder strings.Builder
-	builder.WriteString("## 收藏夹\n\n")
+	renderer := favoriteTreeRenderer{view: v, opts: opts}
+	renderer.builder.WriteString("## 收藏夹\n\n")
 	if v.doc.UpdatedAtMs > 0 {
-		fmt.Fprintf(&builder, "版本（updatedAtMs）：%d\n\n", int64(v.doc.UpdatedAtMs))
+		fmt.Fprintf(&renderer.builder, "版本（updatedAtMs）：%d\n\n", int64(v.doc.UpdatedAtMs))
 	}
 	root := v.nodes[startID]
 	if root == nil {
-		builder.WriteString("该收藏夹不存在。\n")
-		return builder.String(), 0, 0
+		renderer.builder.WriteString("该收藏夹不存在。\n")
+		return renderer.builder.String(), 0, 0
 	}
-	folderCount := 0
-	itemCount := 0
-	var walk func(node *favoriteListNode, depth int)
-	walk = func(node *favoriteListNode, depth int) {
-		indent := ""
-		childIndent := ""
-		if depth > 0 {
-			indent = strings.Repeat("  ", depth-1)
-			childIndent = indent + "  "
-		}
-		if !node.Found {
-			fmt.Fprintf(&builder, "%s- 收藏夹：%s（未找到）\n", indent, node.FolderID)
-			return
-		}
-		folder := v.doc.Folders[node.FolderID]
-		folderCount++
-		title := firstNonEmpty(folder.Title, node.FolderID)
-		line := title
-		if opts.Fields.ID {
-			line += "（" + node.FolderID + "）"
-		}
-		// 到达深度上限的节点显式标注折叠摘要；骨架模式把计数与折叠标记合并进同一个括号，
-		// 避免「（直属 …）（已折叠 …）」的双重括号。
-		switch {
-		case opts.FoldersOnly:
-			counts := v.counts(node.FolderID)
-			line += fmt.Sprintf("（直属 %d 篇，共 %d 篇；直属 %d 夹，共 %d 夹%s）",
-				counts.DirectNotes, counts.TotalNotes, counts.DirectFolders, counts.TotalFolders,
-				favoriteFoldSuffix(node.Folded))
-		case node.Folded:
-			line += favoriteFoldAnnotation(node.Fold)
-		}
-		if depth == 0 {
-			fmt.Fprintf(&builder, "### %s\n\n", line)
-		} else {
-			fmt.Fprintf(&builder, "%s- 收藏夹：%s\n", indent, line)
-		}
-		if opts.Fields.FolderDesc {
-			if description := strings.TrimSpace(folder.Description); description != "" {
-				fmt.Fprintf(&builder, "%s说明：%s\n", childIndent, oneLine(description))
-			}
-		}
-		if node.Folded {
-			if depth == 0 {
-				builder.WriteString("\n")
-			}
-			return
-		}
-		for _, ref := range node.Refs {
-			switch strings.TrimSpace(ref.Kind) {
-			case "folder":
-				target := strings.TrimSpace(ref.TargetID)
-				if v.repeatRefIDs[ref.ID] {
-					// 重复引用沿用同一字段口径：--fields 未选 id 时不输出收藏夹标识。
-					label := target
-					if child, ok := v.nodes[target]; ok && child.Found {
-						label = firstNonEmpty(v.doc.Folders[target].Title, target)
-					}
-					if opts.Fields.ID {
-						label += "（" + target + "）"
-					}
-					fmt.Fprintf(&builder, "%s- 收藏夹：%s（已在前文列出）\n", childIndent, label)
-					continue
-				}
-				child := v.nodes[target]
-				if child == nil {
-					fmt.Fprintf(&builder, "%s- 收藏夹：%s（未找到）\n", childIndent, target)
-					continue
-				}
-				walk(child, depth+1)
-			case "note":
-				if opts.FoldersOnly {
-					continue
-				}
-				itemCount++
-				fmt.Fprintf(&builder, "%s%s\n", childIndent, v.renderNoteLine(ref, opts.Fields))
-			case "asset":
-				if opts.FoldersOnly {
-					continue
-				}
-				itemCount++
-				fmt.Fprintf(&builder, "%s- 附件：%s\n", childIndent, ref.TargetID)
-			default:
-				if opts.FoldersOnly {
-					continue
-				}
-				itemCount++
-				fmt.Fprintf(&builder, "%s- %s：%s\n", childIndent, ref.Kind, ref.TargetID)
-			}
-		}
-		if depth == 0 {
-			builder.WriteString("\n")
+	renderer.walk(root, 0)
+	return renderer.builder.String(), renderer.folderCount, renderer.itemCount
+}
+
+// favoriteTreeRenderer 承载一次收藏夹树渲染的可变状态：输出缓冲、计数与渲染选项。
+type favoriteTreeRenderer struct {
+	view        *favoriteListView
+	opts        favoriteListOptions
+	builder     strings.Builder
+	folderCount int
+	itemCount   int
+}
+
+func (renderer *favoriteTreeRenderer) walk(node *favoriteListNode, depth int) {
+	indent, childIndent := favoriteTreeIndents(depth)
+	if !node.Found {
+		fmt.Fprintf(&renderer.builder, "%s- 收藏夹：%s（未找到）\n", indent, node.FolderID)
+		return
+	}
+	renderer.folderCount++
+	line := renderer.folderLine(node)
+	if depth == 0 {
+		fmt.Fprintf(&renderer.builder, "### %s\n\n", line)
+	} else {
+		fmt.Fprintf(&renderer.builder, "%s- 收藏夹：%s\n", indent, line)
+	}
+	if renderer.opts.Fields.FolderDesc {
+		if description := strings.TrimSpace(renderer.view.doc.Folders[node.FolderID].Description); description != "" {
+			fmt.Fprintf(&renderer.builder, "%s说明：%s\n", childIndent, oneLine(description))
 		}
 	}
-	walk(root, 0)
-	return builder.String(), folderCount, itemCount
+	if node.Folded {
+		if depth == 0 {
+			renderer.builder.WriteString("\n")
+		}
+		return
+	}
+	for _, ref := range node.Refs {
+		renderer.renderRef(ref, childIndent, depth)
+	}
+	if depth == 0 {
+		renderer.builder.WriteString("\n")
+	}
+}
+
+// favoriteTreeIndents 返回节点行与子条目行的缩进：根节点无缩进，其余按深度递进。
+func favoriteTreeIndents(depth int) (string, string) {
+	if depth == 0 {
+		return "", ""
+	}
+	indent := strings.Repeat("  ", depth-1)
+	return indent, indent + "  "
+}
+
+// folderLine 渲染收藏夹标题行：字段开关与折叠摘要按骨架模式合并。
+func (renderer *favoriteTreeRenderer) folderLine(node *favoriteListNode) string {
+	folder := renderer.view.doc.Folders[node.FolderID]
+	line := firstNonEmpty(folder.Title, node.FolderID)
+	if renderer.opts.Fields.ID {
+		line += "（" + node.FolderID + "）"
+	}
+	// 到达深度上限的节点显式标注折叠摘要；骨架模式把计数与折叠标记合并进同一个括号，
+	// 避免「（直属 …）（已折叠 …）」的双重括号。
+	switch {
+	case renderer.opts.FoldersOnly:
+		counts := renderer.view.counts(node.FolderID)
+		line += fmt.Sprintf("（直属 %d 篇，共 %d 篇；直属 %d 夹，共 %d 夹%s）",
+			counts.DirectNotes, counts.TotalNotes, counts.DirectFolders, counts.TotalFolders,
+			favoriteFoldSuffix(node.Folded))
+	case node.Folded:
+		line += favoriteFoldAnnotation(node.Fold)
+	}
+	return line
+}
+
+func (renderer *favoriteTreeRenderer) renderRef(ref favoriteItemRef, childIndent string, depth int) {
+	switch strings.TrimSpace(ref.Kind) {
+	case "folder":
+		renderer.renderFolderRef(ref, childIndent, depth)
+	case "note":
+		if renderer.opts.FoldersOnly {
+			return
+		}
+		renderer.itemCount++
+		fmt.Fprintf(&renderer.builder, "%s%s\n", childIndent, renderer.view.renderNoteLine(ref, renderer.opts.Fields))
+	case "asset":
+		if renderer.opts.FoldersOnly {
+			return
+		}
+		renderer.itemCount++
+		fmt.Fprintf(&renderer.builder, "%s- 附件：%s\n", childIndent, ref.TargetID)
+	default:
+		if renderer.opts.FoldersOnly {
+			return
+		}
+		renderer.itemCount++
+		fmt.Fprintf(&renderer.builder, "%s- %s：%s\n", childIndent, ref.Kind, ref.TargetID)
+	}
+}
+
+func (renderer *favoriteTreeRenderer) renderFolderRef(ref favoriteItemRef, childIndent string, depth int) {
+	target := strings.TrimSpace(ref.TargetID)
+	if renderer.view.repeatRefIDs[ref.ID] {
+		// 重复引用沿用同一字段口径：--fields 未选 id 时不输出收藏夹标识。
+		label := target
+		if child, ok := renderer.view.nodes[target]; ok && child.Found {
+			label = firstNonEmpty(renderer.view.doc.Folders[target].Title, target)
+		}
+		if renderer.opts.Fields.ID {
+			label += "（" + target + "）"
+		}
+		fmt.Fprintf(&renderer.builder, "%s- 收藏夹：%s（已在前文列出）\n", childIndent, label)
+		return
+	}
+	child := renderer.view.nodes[target]
+	if child == nil {
+		fmt.Fprintf(&renderer.builder, "%s- 收藏夹：%s（未找到）\n", childIndent, target)
+		return
+	}
+	renderer.walk(child, depth+1)
 }
 
 // renderNoteLine 渲染一条笔记：字段开关只控制对应字段出现，缺失笔记始终显式标注。
@@ -720,64 +744,8 @@ func favoriteFoldAnnotation(counts favoriteCounts) string {
 // 顶层 updatedAtMs 永远保持整棵收藏夹树的乐观锁版本。
 func (v *favoriteListView) data(root *favoriteListNode, opts favoriteListOptions) map[string]any {
 	scoped := opts.scoped()
-	var folders map[string]any
-	var refsByFolderID map[string]any
-	noteIDs := make([]string, 0)
-	if scoped {
-		folders = make(map[string]any, len(v.nodes))
-		refsByFolderID = make(map[string]any, len(v.nodes))
-		for folderID, node := range v.nodes {
-			if !node.Found {
-				continue
-			}
-			folders[folderID] = favoriteFolderData(v.doc.Folders[folderID])
-			refsByFolderID[folderID] = favoriteRefsData(v.visibleRefs(node, opts))
-			if node.Folded {
-				continue
-			}
-			for _, ref := range node.Refs {
-				if strings.TrimSpace(ref.Kind) == "note" && !opts.FoldersOnly {
-					noteIDs = append(noteIDs, ref.TargetID)
-				}
-			}
-		}
-	} else {
-		folders = make(map[string]any, len(v.doc.Folders))
-		for id, folder := range v.doc.Folders {
-			folders[id] = favoriteFolderData(folder)
-		}
-		refsByFolderID = make(map[string]any, len(v.doc.RefsByFolderID))
-		for folderID, refs := range v.doc.RefsByFolderID {
-			refsByFolderID[folderID] = favoriteRefsData(refs)
-			for _, ref := range refs {
-				if strings.TrimSpace(ref.Kind) == "note" {
-					noteIDs = append(noteIDs, ref.TargetID)
-				}
-			}
-		}
-	}
-	folderStats := map[string]any{}
-	statsTargets := map[string]bool{}
-	if scoped {
-		for folderID, node := range v.nodes {
-			if node.Found {
-				statsTargets[folderID] = true
-			}
-		}
-	} else {
-		for folderID := range v.doc.Folders {
-			statsTargets[folderID] = true
-		}
-	}
-	for folderID := range statsTargets {
-		counts := v.counts(folderID)
-		folderStats[folderID] = map[string]any{
-			"directNotes":   counts.DirectNotes,
-			"totalNotes":    counts.TotalNotes,
-			"directFolders": counts.DirectFolders,
-			"totalFolders":  counts.TotalFolders,
-		}
-	}
+	folders, refsByFolderID, noteIDs := v.collectFavoritesData(opts, scoped)
+	folderStats := v.collectFolderStats(scoped)
 	data := map[string]any{
 		"version":        v.doc.Version,
 		"rootFolderId":   v.doc.RootFolderID,
@@ -794,6 +762,72 @@ func (v *favoriteListView) data(root *favoriteListNode, opts favoriteListOptions
 		data["options"] = options
 	}
 	return data
+}
+
+// collectFavoritesData 按范围收集 folders / refsByFolderId 视图与其中出现的笔记 ID。
+func (v *favoriteListView) collectFavoritesData(opts favoriteListOptions, scoped bool) (map[string]any, map[string]any, []string) {
+	noteIDs := make([]string, 0)
+	if !scoped {
+		folders := make(map[string]any, len(v.doc.Folders))
+		for id, folder := range v.doc.Folders {
+			folders[id] = favoriteFolderData(folder)
+		}
+		refsByFolderID := make(map[string]any, len(v.doc.RefsByFolderID))
+		for folderID, refs := range v.doc.RefsByFolderID {
+			refsByFolderID[folderID] = favoriteRefsData(refs)
+			for _, ref := range refs {
+				if strings.TrimSpace(ref.Kind) == "note" {
+					noteIDs = append(noteIDs, ref.TargetID)
+				}
+			}
+		}
+		return folders, refsByFolderID, noteIDs
+	}
+	folders := make(map[string]any, len(v.nodes))
+	refsByFolderID := make(map[string]any, len(v.nodes))
+	for folderID, node := range v.nodes {
+		if !node.Found {
+			continue
+		}
+		folders[folderID] = favoriteFolderData(v.doc.Folders[folderID])
+		refsByFolderID[folderID] = favoriteRefsData(v.visibleRefs(node, opts))
+		if node.Folded {
+			continue
+		}
+		for _, ref := range node.Refs {
+			if strings.TrimSpace(ref.Kind) == "note" && !opts.FoldersOnly {
+				noteIDs = append(noteIDs, ref.TargetID)
+			}
+		}
+	}
+	return folders, refsByFolderID, noteIDs
+}
+
+// collectFolderStats 汇总可见范围内每个收藏夹的直属/总计数。
+func (v *favoriteListView) collectFolderStats(scoped bool) map[string]any {
+	statsTargets := map[string]bool{}
+	if scoped {
+		for folderID, node := range v.nodes {
+			if node.Found {
+				statsTargets[folderID] = true
+			}
+		}
+	} else {
+		for folderID := range v.doc.Folders {
+			statsTargets[folderID] = true
+		}
+	}
+	folderStats := map[string]any{}
+	for folderID := range statsTargets {
+		counts := v.counts(folderID)
+		folderStats[folderID] = map[string]any{
+			"directNotes":   counts.DirectNotes,
+			"totalNotes":    counts.TotalNotes,
+			"directFolders": counts.DirectFolders,
+			"totalFolders":  counts.TotalFolders,
+		}
+	}
+	return folderStats
 }
 
 // visibleRefs 返回 JSON 中收藏夹的可见条目：folders-only 只保留收藏夹骨架。

@@ -160,7 +160,7 @@ func (svc *service) buildRepo(identity repoIdentity, build func(root string) err
 	if err := os.MkdirAll(tmp, 0o755); err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { _ = os.RemoveAll(tmp) }()
 	if err := svc.writeRepoIdentity(tmp, identity); err != nil {
 		return err
 	}

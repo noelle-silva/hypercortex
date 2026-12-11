@@ -80,15 +80,57 @@ func (svc *service) saveNoteFacesInput(scope string, input map[string]any) (any,
 	if err := svc.ensureRoots(); err != nil {
 		return nil, err
 	}
-	submitted, err := faceContentsFromAny(input["faces"])
+	resolved, err := resolveNoteFaceInputs(input["faces"])
 	if err != nil {
 		return nil, err
 	}
-	// 先解析全部提交面的协议输入：任何未知面类型都在产生磁盘副作用之前快速失败。
-	type resolvedFaceInput struct {
-		adapter faceplugin.Plugin
-		faceID  string
-		content string
+	target, err := svc.resolveNoteSaveTarget(scope, input)
+	if err != nil {
+		return nil, err
+	}
+	// 面身份守卫：已存在的面不允许改变类型，也不允许为同一面类型创建第二个面
+	// （在产生磁盘副作用之前快速失败）。
+	if err := validateResolvedFaceIdentity(target.existing, resolved); err != nil {
+		return nil, err
+	}
+	manifest := buildNoteManifestForSave(target, input)
+	if err := svc.ensureFaceKinds(scope, target.desiredDir, &manifest, faceKindsFromAny(input["faceKinds"]), len(target.existing.FaceOrder) == 0, manifest.UpdatedAtMs); err != nil {
+		return nil, err
+	}
+	if target.rawTitle == "" && len(manifest.Faces) == 0 {
+		return nil, errors.New("无面笔记至少需要一个标题")
+	}
+	manifest.Resources = resolveNoteResources(input, target.existing.Resources)
+	// 面被写回即面更新（Q30）：提交的面按协议规范化内容，并在落盘后刷新面级时间戳。
+	writes, err := buildPendingFaceWrites(&manifest, resolved, manifest.UpdatedAtMs)
+	if err != nil {
+		return nil, err
+	}
+	manifest = normalizeManifest(manifest)
+	if err := validateUniqueFaceFiles(manifest); err != nil {
+		return nil, err
+	}
+	return svc.persistNoteFaces(scope, target, manifest, writes)
+}
+
+// resolvedFaceInput 是已通过协议校验的提交面：插件、面 ID 与规范化内容。
+type resolvedFaceInput struct {
+	adapter faceplugin.Plugin
+	faceID  string
+	content string
+}
+
+// pendingFaceWrite 是待落盘的面：清单条目与已规范化的内容。
+type pendingFaceWrite struct {
+	face    noteFaceManifest
+	content string
+}
+
+// resolveNoteFaceInputs 解析全部提交面的协议输入：任何未知面类型都在产生磁盘副作用之前快速失败。
+func resolveNoteFaceInputs(raw any) ([]resolvedFaceInput, error) {
+	submitted, err := faceContentsFromAny(raw)
+	if err != nil {
+		return nil, err
 	}
 	resolved := make([]resolvedFaceInput, 0, len(submitted))
 	for _, item := range submitted {
@@ -98,61 +140,84 @@ func (svc *service) saveNoteFacesInput(scope string, input map[string]any) (any,
 		}
 		resolved = append(resolved, resolvedFaceInput{adapter: adapter, faceID: nonEmpty(item.FaceID, adapter.DefaultFaceID), content: adapter.NormalizeContent(item.Content)})
 	}
+	return resolved, nil
+}
 
+// noteSaveTarget 汇总一次保存的目标身份、目录与既有清单。
+type noteSaveTarget struct {
+	id         string
+	rawTitle   string
+	title      string
+	currentDir string
+	desiredDir string
+	existing   noteManifest
+}
+
+// resolveNoteSaveTarget 解析保存目标并完成归属守卫与目录改名：提交目录内已有笔记时身份必须一致。
+func (svc *service) resolveNoteSaveTarget(scope string, input map[string]any) (noteSaveTarget, error) {
 	id := strings.TrimSpace(asString(input["id"]))
 	if id == "" {
 		id = noteID()
 	}
 	rawTitle := strings.TrimSpace(asString(input["title"]))
-	title := nonEmpty(rawTitle, "未命名")
-	currentDir := strings.TrimSpace(asString(input["packageDir"]))
+	target := noteSaveTarget{id: id, rawTitle: rawTitle, title: nonEmpty(rawTitle, "未命名"), currentDir: strings.TrimSpace(asString(input["packageDir"]))}
 	desiredDir, err := notePackageDirForID(id)
 	if err != nil {
-		return nil, err
+		return noteSaveTarget{}, err
 	}
+	target.desiredDir = desiredDir
 
-	// 归属守卫（先于目录改名）：提交目录内已有笔记时其身份必须与提交 id 一致，清单损坏同样快速失败。
-	if currentDir != "" {
-		current, err := svc.loadNoteManifest(scope, currentDir)
+	if target.currentDir != "" {
+		current, err := svc.loadNoteManifest(scope, target.currentDir)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("读取笔记清单失败：%w", err)
+			return noteSaveTarget{}, fmt.Errorf("读取笔记清单失败：%w", err)
 		}
 		if current.ID != "" && current.ID != id {
-			return nil, fmt.Errorf("笔记目录归属不匹配：%s 属于笔记 %s", currentDir, current.ID)
+			return noteSaveTarget{}, fmt.Errorf("笔记目录归属不匹配：%s 属于笔记 %s", target.currentDir, current.ID)
 		}
 	}
-	if currentDir != "" && filepath.ToSlash(currentDir) != desiredDir {
-		if err := svc.renamePackageIfNeeded(scope, currentDir, desiredDir); err != nil {
-			return nil, err
+	if target.currentDir != "" && filepath.ToSlash(target.currentDir) != desiredDir {
+		if err := svc.renamePackageIfNeeded(scope, target.currentDir, desiredDir); err != nil {
+			return noteSaveTarget{}, err
 		}
 	}
 
 	existing, err := svc.loadNoteManifest(scope, desiredDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("读取笔记清单失败：%w", err)
+		return noteSaveTarget{}, fmt.Errorf("读取笔记清单失败：%w", err)
 	}
 	if existing.ID != "" && existing.ID != id {
-		return nil, fmt.Errorf("笔记目录归属不匹配：%s 属于笔记 %s", desiredDir, existing.ID)
+		return noteSaveTarget{}, fmt.Errorf("笔记目录归属不匹配：%s 属于笔记 %s", desiredDir, existing.ID)
 	}
 	// 目录改名已发生：立即同步笔记索引目录，缩短「磁盘已改名、索引未更新」的窗口。
-	if existing.ID != "" && currentDir != "" && filepath.ToSlash(currentDir) != desiredDir {
+	if existing.ID != "" && target.currentDir != "" && filepath.ToSlash(target.currentDir) != desiredDir {
 		meta := noteMeta{ID: existing.ID, Title: existing.Title, Description: existing.Description, Tags: existing.Tags, Dir: desiredDir, CreatedAtMs: existing.CreatedAtMs, UpdatedAtMs: existing.UpdatedAtMs, Icon: existing.Icon}
 		if err := svc.upsertNoteMeta(scope, meta); err != nil {
 			// 索引更新失败：回滚目录改名，保持索引与磁盘一致。
-			_ = svc.renamePackageIfNeeded(scope, desiredDir, currentDir)
-			return nil, fmt.Errorf("更新笔记索引失败：%w", err)
+			_ = svc.renamePackageIfNeeded(scope, desiredDir, target.currentDir)
+			return noteSaveTarget{}, fmt.Errorf("更新笔记索引失败：%w", err)
 		}
 	}
-	// 面身份守卫：已存在的面不允许改变类型，也不允许为同一面类型创建第二个面
-	// （在产生磁盘副作用之前快速失败）。
+	target.existing = existing
+	return target, nil
+}
+
+// validateResolvedFaceIdentity 校验面身份：不允许改变既有面类型，也不允许同类型出现第二个面。
+func validateResolvedFaceIdentity(existing noteManifest, resolved []resolvedFaceInput) error {
 	for _, item := range resolved {
 		if existingFace, ok := existing.Faces[item.faceID]; ok && strings.TrimSpace(existingFace.Kind) != "" && existingFace.Kind != item.adapter.Kind {
-			return nil, fmt.Errorf("面 %s 的类型不匹配：现有 %s，提交 %s", item.faceID, existingFace.Kind, item.adapter.Kind)
+			return fmt.Errorf("面 %s 的类型不匹配：现有 %s，提交 %s", item.faceID, existingFace.Kind, item.adapter.Kind)
 		}
 		if existingID := faceIDForKind(existing.Faces, item.adapter.Kind); existingID != "" && existingID != item.faceID {
-			return nil, coded(codeDuplicateFaceKind, "面重名：每篇笔记每种面类型（%s）最多只能有一个面，当前已存在面 %s；如需添加不同视图请改用其他面类型", item.adapter.Kind, existingID)
+			return coded(codeDuplicateFaceKind, "面重名：每篇笔记每种面类型（%s）最多只能有一个面，当前已存在面 %s；如需添加不同视图请改用其他面类型", item.adapter.Kind, existingID)
 		}
 	}
+	return nil
+}
+
+// buildNoteManifestForSave 汇总保存后的笔记清单骨架（面写入前的字段语义）。
+func buildNoteManifestForSave(target noteSaveTarget, input map[string]any) noteManifest {
+	existing := target.existing
 	faces := existing.Faces
 	if faces == nil {
 		faces = map[string]noteFaceManifest{}
@@ -170,27 +235,23 @@ func (svc *service) saveNoteFacesInput(scope string, input map[string]any) (any,
 	if raw, ok := input["description"]; ok {
 		description = strings.TrimSpace(asString(raw))
 	}
-	manifest := noteManifest{ID: id, Title: title, Description: description, Tags: tagsOrExisting(input["tags"], existing.Tags), CreatedAtMs: created, UpdatedAtMs: updated, FaceOrder: existing.FaceOrder, Faces: faces, Resources: nil, Icon: existing.Icon}
-	if err := svc.ensureFaceKinds(scope, desiredDir, &manifest, faceKindsFromAny(input["faceKinds"]), len(existing.FaceOrder) == 0, updated); err != nil {
-		return nil, err
-	}
-	if rawTitle == "" && len(manifest.Faces) == 0 {
-		return nil, errors.New("无面笔记至少需要一个标题")
-	}
-	// 资源清单：仅在提交值为合法列表时更新；缺失或类型非法一律保留旧值。
-	resources := existing.Resources
-	if raw, ok := input["resources"]; ok {
-		if _, isList := raw.([]any); isList {
-			resources = normalizeResources(raw)
-		}
-	}
-	manifest.Resources = resources
+	return noteManifest{ID: target.id, Title: target.title, Description: description, Tags: tagsOrExisting(input["tags"], existing.Tags), CreatedAtMs: created, UpdatedAtMs: updated, FaceOrder: existing.FaceOrder, Faces: faces, Resources: nil, Icon: existing.Icon}
+}
 
-	// 面被写回即面更新（Q30）：提交的面按协议规范化内容，并在落盘后刷新面级时间戳。
-	type pendingFaceWrite struct {
-		face    noteFaceManifest
-		content string
+// resolveNoteResources 仅在提交值为合法列表时更新资源清单；缺失或类型非法一律保留旧值。
+func resolveNoteResources(input map[string]any, existing []resourceRef) []resourceRef {
+	raw, ok := input["resources"]
+	if !ok {
+		return existing
 	}
+	if _, isList := raw.([]any); !isList {
+		return existing
+	}
+	return normalizeResources(raw)
+}
+
+// buildPendingFaceWrites 按面协议规范化提交内容并登记面级时间戳。
+func buildPendingFaceWrites(manifest *noteManifest, resolved []resolvedFaceInput, updated float64) ([]pendingFaceWrite, error) {
 	writes := make([]pendingFaceWrite, 0, len(resolved))
 	for _, item := range resolved {
 		existingFace := manifest.Faces[item.faceID]
@@ -204,29 +265,29 @@ func (svc *service) saveNoteFacesInput(scope string, input map[string]any) (any,
 		manifest.FaceOrder = appendIfMissing(manifest.FaceOrder, face.ID)
 		writes = append(writes, pendingFaceWrite{face: face, content: item.content})
 	}
-	manifest = normalizeManifest(manifest)
-	if err := validateUniqueFaceFiles(manifest); err != nil {
-		return nil, err
-	}
+	return writes, nil
+}
 
+// persistNoteFaces 以事务写入面文件与清单，成功后刷新笔记元数据与派生索引。
+func (svc *service) persistNoteFaces(scope string, target noteSaveTarget, manifest noteManifest, writes []pendingFaceWrite) (any, error) {
 	// 面内容写入为事务：任一失败恢复全部已写文件，清单写入失败同样回滚，不留半更新状态。
 	fileWrites := make([]faceFileWrite, 0, len(writes))
 	for _, write := range writes {
-		fileWrites = append(fileWrites, faceFileWrite{RelPath: filepath.ToSlash(filepath.Join(desiredDir, write.face.File)), Content: write.content})
+		fileWrites = append(fileWrites, faceFileWrite{RelPath: filepath.ToSlash(filepath.Join(target.desiredDir, write.face.File)), Content: write.content})
 	}
 	tx, err := svc.writeFaceFiles(scope, fileWrites)
 	if err != nil {
 		return nil, err
 	}
-	if err := svc.writeJSON(scope, filepath.ToSlash(filepath.Join(desiredDir, manifestFile)), manifest); err != nil {
+	if err := svc.writeJSON(scope, filepath.ToSlash(filepath.Join(target.desiredDir, manifestFile)), manifest); err != nil {
 		tx.rollback()
 		return nil, err
 	}
-	meta := noteMeta{ID: manifest.ID, Title: manifest.Title, Description: manifest.Description, Tags: manifest.Tags, Dir: desiredDir, CreatedAtMs: manifest.CreatedAtMs, UpdatedAtMs: manifest.UpdatedAtMs, Icon: manifest.Icon}
+	meta := noteMeta{ID: manifest.ID, Title: manifest.Title, Description: manifest.Description, Tags: manifest.Tags, Dir: target.desiredDir, CreatedAtMs: manifest.CreatedAtMs, UpdatedAtMs: manifest.UpdatedAtMs, Icon: manifest.Icon}
 	if err := svc.upsertNoteMeta(scope, meta); err != nil {
 		return nil, err
 	}
-	refs, err := svc.refreshDerivedIndexesForNote(scope, desiredDir, manifest)
+	refs, err := svc.refreshDerivedIndexesForNote(scope, target.desiredDir, manifest)
 	if err != nil {
 		return nil, err
 	}

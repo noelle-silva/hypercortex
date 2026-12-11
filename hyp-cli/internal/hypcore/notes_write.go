@@ -264,21 +264,11 @@ func runPatchFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 	if hasEdits {
 		params["edits"] = edits
 	} else {
-		oldString, err := rawStringArg(input, "oldString", true)
+		oldString, newString, replace, err := parseSingleFacePatchArguments(input)
 		if err != nil {
 			return s.fail("parse patch_face request", err, nil)
 		}
-		if _, ok := argumentValue(input, "newString"); !ok {
-			return s.fail("parse patch_face request", fmt.Errorf("argument \"newString\" is required (use an empty string to delete the old text)"), nil)
-		}
-		newString, err := rawStringArg(input, "newString", false)
-		if err != nil {
-			return s.fail("parse patch_face request", err, nil)
-		}
-		replaceAll, err = boolArg(input, "replaceAll")
-		if err != nil {
-			return s.fail("parse patch_face request", err, nil)
-		}
+		replaceAll = replace
 		params["oldString"] = oldString
 		params["newString"] = newString
 		if replaceAll {
@@ -316,6 +306,26 @@ func runPatchFace(ctx context.Context, input ExecutionInput) ExecutionOutput {
 		"replacements": outcome.Replacements,
 	}
 	return s.succeed(ActionPatchFace, renderPatchFace(result, faceID, outcome), facts, metadata)
+}
+
+// parseSingleFacePatchArguments 解析经典单段替换参数；newString 必须显式提供（可为空串）。
+func parseSingleFacePatchArguments(input ExecutionInput) (string, string, bool, error) {
+	oldString, err := rawStringArg(input, "oldString", true)
+	if err != nil {
+		return "", "", false, err
+	}
+	if _, ok := argumentValue(input, "newString"); !ok {
+		return "", "", false, fmt.Errorf("argument \"newString\" is required (use an empty string to delete the old text)")
+	}
+	newString, err := rawStringArg(input, "newString", false)
+	if err != nil {
+		return "", "", false, err
+	}
+	replaceAll, err := boolArg(input, "replaceAll")
+	if err != nil {
+		return "", "", false, err
+	}
+	return oldString, newString, replaceAll, nil
 }
 
 // classifyPatchError 把 patch_face 的语义失败收敛到两类稳定错误码：
@@ -624,7 +634,7 @@ func renderNoteWrite(heading string, result noteSaveResult) string {
 	if stamp := displayTime(result.Manifest.UpdatedAtMs); stamp != "" {
 		fmt.Fprintf(&builder, "- 更新时间：%s（updatedAtMs=%d）\n", stamp, int64(result.Manifest.UpdatedAtMs))
 	}
-	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result))))
+	fmt.Fprintf(&builder, "- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result)))
 	if len(result.Manifest.FaceOrder) > 0 {
 		fmt.Fprintf(&builder, "- 面顺序：%s\n", strings.Join(result.Manifest.FaceOrder, "、"))
 	}
@@ -653,7 +663,7 @@ func renderPatchFace(result noteSaveResult, faceID string, outcome patchFaceOutc
 	} else {
 		builder.WriteString("- 替换方式：唯一匹配\n")
 	}
-	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result))))
+	fmt.Fprintf(&builder, "- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result)))
 	return builder.String()
 }
 
@@ -665,7 +675,7 @@ func renderAppendNote(result noteSaveResult, dir string, faceID string, totalLin
 	fmt.Fprintf(&builder, "- dir：%s\n", dir)
 	fmt.Fprintf(&builder, "- faceId：%s\n", faceID)
 	fmt.Fprintf(&builder, "- 追加后该面共 %d 行\n", totalLines)
-	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result))))
+	fmt.Fprintf(&builder, "- 版本（updatedAtMs）：%d\n", int64(noteResultVersion(result)))
 	return builder.String()
 }
 
@@ -682,6 +692,6 @@ func renderUpdateNoteMetadata(dir string, result noteMetadataResult) string {
 	} else {
 		builder.WriteString("- 结果：已更新\n")
 	}
-	builder.WriteString(fmt.Sprintf("- 版本（updatedAtMs）：%d\n", int64(result.Version)))
+	fmt.Fprintf(&builder, "- 版本（updatedAtMs）：%d\n", int64(result.Version))
 	return builder.String()
 }

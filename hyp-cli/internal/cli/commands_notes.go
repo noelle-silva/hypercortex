@@ -460,28 +460,8 @@ func runNotePatchFace(ctx context.Context, args []string, ioStreams IO) int {
 	}
 	if edits != nil {
 		arguments["edits"] = edits
-	} else {
-		if pf.has("old") {
-			arguments["oldString"] = pf.str("old")
-		} else if pf.has("old-file") {
-			text, err := readTextFromFileOrStdin(pf.str("old-file"), ioStreams.Stdin)
-			if err != nil {
-				return writeCLIError(ioStreams, hypcore.ActionPatchFace, pf.str("repo"), pf.flagBool("json"), err)
-			}
-			arguments["oldString"] = text
-		}
-		if pf.has("new") {
-			arguments["newString"] = pf.str("new")
-		} else if pf.has("new-file") {
-			text, err := readTextFromFileOrStdin(pf.str("new-file"), ioStreams.Stdin)
-			if err != nil {
-				return writeCLIError(ioStreams, hypcore.ActionPatchFace, pf.str("repo"), pf.flagBool("json"), err)
-			}
-			arguments["newString"] = text
-		}
-		if pf.has("replace-all") {
-			arguments["replaceAll"] = pf.flagBool("replace-all")
-		}
+	} else if err := collectClassicPatchArguments(pf, ioStreams.Stdin, arguments); err != nil {
+		return writeCLIError(ioStreams, hypcore.ActionPatchFace, pf.str("repo"), pf.flagBool("json"), err)
 	}
 	if pf.has("expected-version") {
 		v, err := pf.floatVal("expected-version")
@@ -491,6 +471,32 @@ func runNotePatchFace(ctx context.Context, args []string, ioStreams IO) int {
 		arguments["expectedVersion"] = v
 	}
 	return executeAction(ctx, ioStreams, hypcore.ActionPatchFace, pf, arguments)
+}
+
+// collectClassicPatchArguments 填充经典单段替换参数：--old/--old-file 与 --new/--new-file。
+func collectClassicPatchArguments(pf *parsedFlags, stdin io.Reader, arguments map[string]any) error {
+	if pf.has("old") {
+		arguments["oldString"] = pf.str("old")
+	} else if pf.has("old-file") {
+		text, err := readTextFromFileOrStdin(pf.str("old-file"), stdin)
+		if err != nil {
+			return err
+		}
+		arguments["oldString"] = text
+	}
+	if pf.has("new") {
+		arguments["newString"] = pf.str("new")
+	} else if pf.has("new-file") {
+		text, err := readTextFromFileOrStdin(pf.str("new-file"), stdin)
+		if err != nil {
+			return err
+		}
+		arguments["newString"] = text
+	}
+	if pf.has("replace-all") {
+		arguments["replaceAll"] = pf.flagBool("replace-all")
+	}
+	return nil
 }
 
 // collectPatchFaceEdits 读取并校验批量补丁参数：--edits <JSON> 或 --edits-file <PATH|->。
@@ -660,7 +666,7 @@ func executeReadAction(ctx context.Context, ioStreams IO, action string, pf *par
 	output := hypcore.Execute(ctx, input)
 	if pf.flagBool("raw") && !pf.flagBool("json") && output.Status == hypcore.StatusSuccess {
 		if raw := rawContentOf(output); raw != "" {
-			fmt.Fprintln(ioStreams.Stdout, raw)
+			writeLine(ioStreams.Stdout, raw)
 		}
 		return 0
 	}
@@ -830,7 +836,7 @@ func singleFaceKind(pf *parsedFlags) (string, error) {
 }
 
 func printNoteHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp note - 笔记读写与引用关系
+	writeText(w, `hyp note - 笔记读写与引用关系
 
 子命令:
   search       搜索笔记（也可不传关键词，按更新时间倒序列出）
@@ -848,7 +854,7 @@ func printNoteHelp(w io.Writer) {
 }
 
 func printNoteSearchHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp note search - 搜索笔记
+	writeText(w, `hyp note search - 搜索笔记
 
 用法:
   hyp note search [关键词] [--query/-q 关键词] [选项]
@@ -880,7 +886,7 @@ func printNoteSearchHelp(w io.Writer) {
 }
 
 func printNoteReadHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp note read - 读取笔记正文（按行续读）
+	writeText(w, `hyp note read - 读取笔记正文（按行续读）
 
 用法:
   hyp note read (--dir <DIR> | --note-id <ID>) [--offset N] [--limit N] [--raw]
@@ -917,7 +923,7 @@ func printNoteReadHelp(w io.Writer) {
 }
 
 func printNoteRelationsHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp note relations - 查看引用 / 被引用关系
+	writeText(w, `hyp note relations - 查看引用 / 被引用关系
 
 用法:
   hyp note relations (--note-id <ID> | --dir <DIR>) [选项]
@@ -940,7 +946,7 @@ func printNoteRelationsHelp(w io.Writer) {
 }
 
 func printNoteCreateHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp note create - 新建笔记（可一步写入正文）
+	writeText(w, `hyp note create - 新建笔记（可一步写入正文）
 
 用法:
   hyp note create [--title <T> | --title-file <PATH|->] [选项]
@@ -974,7 +980,7 @@ func printNoteCreateHelp(w io.Writer) {
 }
 
 func printNoteWriteHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp note write - 整篇写入面内容与元数据
+	writeText(w, `hyp note write - 整篇写入面内容与元数据
 
 用法:
   hyp note write (--dir <DIR> | --note-id <ID>) [--title <T> | --title-file <PATH|->] [选项]
@@ -1012,7 +1018,7 @@ func printNoteWriteHelp(w io.Writer) {
 }
 
 func printNotePatchFaceHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp note patch-face - 精确改字（替换面内一段文本，支持批量补丁）
+	writeText(w, `hyp note patch-face - 精确改字（替换面内一段文本，支持批量补丁）
 
 用法:
   hyp note patch-face (--dir <DIR> | --note-id <ID>) --face-id <ID> [选项]
@@ -1047,7 +1053,7 @@ func printNotePatchFaceHelp(w io.Writer) {
 }
 
 func printNoteUpdateMetaHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp note update-meta - 修改笔记元数据
+	writeText(w, `hyp note update-meta - 修改笔记元数据
 
 用法:
   hyp note update-meta (--dir <DIR> | --note-id <ID>)
@@ -1070,7 +1076,7 @@ func printNoteUpdateMetaHelp(w io.Writer) {
 }
 
 func printNoteAppendHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp note append - 在面末尾追加内容
+	writeText(w, `hyp note append - 在面末尾追加内容
 
 用法:
   hyp note append (--dir <DIR> | --note-id <ID>) [--face-id <ID>]

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -22,7 +23,14 @@ func freePort(t *testing.T) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
-func postAccessRPC(t *testing.T, port int, key string, body string) *http.Response {
+// accessTestResponse 是外部访问测试的统一响应快照：请求辅助立即读完并关闭响应体，
+// 测试只面对状态码与原始字节，连接生命周期收敛在辅助函数内部。
+type accessTestResponse struct {
+	statusCode int
+	body       []byte
+}
+
+func postAccessRPC(t *testing.T, port int, key string, body string) *accessTestResponse {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/rpc", port), strings.NewReader(body))
 	if err != nil {
@@ -35,25 +43,29 @@ func postAccessRPC(t *testing.T, port int, key string, body string) *http.Respon
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	return response
+	defer func() { _ = response.Body.Close() }()
+	payload, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read response body failed: %v", err)
+	}
+	return &accessTestResponse{statusCode: response.StatusCode, body: payload}
 }
 
-func decodeAccessResponse(t *testing.T, response *http.Response) (bool, string, json.RawMessage) {
+func decodeAccessResponse(t *testing.T, response *accessTestResponse) (bool, string, json.RawMessage) {
 	t.Helper()
 	ok, message, _, result := decodeAccessEnvelope(t, response)
 	return ok, message, result
 }
 
 // decodeAccessEnvelope 解析外部访问响应信封，额外返回机器可读错误码。
-func decodeAccessEnvelope(t *testing.T, response *http.Response) (bool, string, string, json.RawMessage) {
+func decodeAccessEnvelope(t *testing.T, response *accessTestResponse) (bool, string, string, json.RawMessage) {
 	t.Helper()
-	defer response.Body.Close()
 	var envelope struct {
 		OK     bool            `json:"ok"`
 		Result json.RawMessage `json:"result"`
 		Error  map[string]any  `json:"error"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&envelope); err != nil {
+	if err := json.Unmarshal(response.body, &envelope); err != nil {
 		t.Fatalf("decode response failed: %v", err)
 	}
 	message := ""
@@ -80,11 +92,9 @@ func TestAccessServerRejectsMissingOrInvalidKey(t *testing.T) {
 
 	for _, key := range []string{"", "wrong-key"} {
 		response := postAccessRPC(t, port, key, `{"method":"hypercortex.repos.list","params":{}}`)
-		if response.StatusCode != http.StatusUnauthorized {
-			response.Body.Close()
-			t.Fatalf("key %q status = %d, want 401", key, response.StatusCode)
+		if response.statusCode != http.StatusUnauthorized {
+			t.Fatalf("key %q status = %d, want 401", key, response.statusCode)
 		}
-		response.Body.Close()
 	}
 }
 
@@ -118,9 +128,8 @@ func TestAccessServerBindsKeyToItsRepo(t *testing.T) {
 		t.Helper()
 		body := `{"method":"hypercortex.notes.loadIndex","params":` + params + `}`
 		response := postAccessRPC(t, port, key, body)
-		if response.StatusCode != http.StatusOK {
-			response.Body.Close()
-			t.Fatalf("status = %d, want 200", response.StatusCode)
+		if response.statusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", response.statusCode)
 		}
 		ok, message, result := decodeAccessResponse(t, response)
 		if !ok {
@@ -156,9 +165,8 @@ func TestAccessServerBindsKeyToItsRepo(t *testing.T) {
 	// 显式指定其他仓库：快速失败，密钥不允许跨仓。
 	body := fmt.Sprintf(`{"method":"hypercortex.notes.loadIndex","params":{"scope":%q}}`, firstRepo)
 	response := postAccessRPC(t, port, key, body)
-	if response.StatusCode != http.StatusForbidden {
-		response.Body.Close()
-		t.Fatalf("cross-repo status = %d, want 403", response.StatusCode)
+	if response.statusCode != http.StatusForbidden {
+		t.Fatalf("cross-repo status = %d, want 403", response.statusCode)
 	}
 	ok, message, _ := decodeAccessResponse(t, response)
 	if ok || !strings.Contains(message, "只能访问") {
@@ -180,11 +188,9 @@ func TestAccessServerForbidsAccessManagement(t *testing.T) {
 		t.Fatalf("listen failed: %v", err)
 	}
 	response := postAccessRPC(t, port, created.Keys[0].Key, `{"method":"hypercortex.access.load","params":{}}`)
-	if response.StatusCode != http.StatusForbidden {
-		response.Body.Close()
-		t.Fatalf("status = %d, want 403", response.StatusCode)
+	if response.statusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", response.statusCode)
 	}
-	response.Body.Close()
 }
 
 // 外部出口的错误一律收敛为接口语言：不出现磁盘路径、目录名与内部编号。
@@ -203,9 +209,8 @@ func TestAccessServerConvergesFilesystemErrors(t *testing.T) {
 	}
 	body := `{"method":"hypercortex.notes.loadManifest","params":{"packageDir":"Notes/2099-01/missing"}}`
 	response := postAccessRPC(t, port, created.Keys[0].Key, body)
-	if response.StatusCode != http.StatusOK {
-		response.Body.Close()
-		t.Fatalf("status = %d, want 200", response.StatusCode)
+	if response.statusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.statusCode)
 	}
 	ok, message, _ := decodeAccessResponse(t, response)
 	if ok {
@@ -454,11 +459,9 @@ func TestStartExternalAccessServerFromSavedConfig(t *testing.T) {
 		t.Fatalf("startExternalAccessServer failed: %v", err)
 	}
 	response := postAccessRPC(t, port, "", `{"method":"hypercortex.repos.list","params":{}}`)
-	if response.StatusCode != http.StatusUnauthorized {
-		response.Body.Close()
-		t.Fatalf("status = %d, want 401", response.StatusCode)
+	if response.statusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", response.statusCode)
 	}
-	response.Body.Close()
 }
 
 func TestStartExternalAccessServerSkipsWhenPortUnset(t *testing.T) {
@@ -500,9 +503,7 @@ func TestSaveExternalAccessPortStartsListening(t *testing.T) {
 	}
 	// 端口已真实监听：未授权请求得到 401 而不是连接失败。
 	response := postAccessRPC(t, port, "", `{"method":"hypercortex.repos.list","params":{}}`)
-	if response.StatusCode != http.StatusUnauthorized {
-		response.Body.Close()
-		t.Fatalf("status = %d, want 401", response.StatusCode)
+	if response.statusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", response.statusCode)
 	}
-	response.Body.Close()
 }

@@ -148,195 +148,254 @@ func CheckRefs(ctx context.Context, input RefCheckInput) (RefCheckReport, error)
 		return report, nil
 	}
 
-	var cfg PortableConfig
-	repoByID := map[string]RepoEntry{}
-	if needsConfig {
-		loadedCfg, err := loadRefCheckConfig(input.Config, input.DataDir)
-		if err != nil {
+	cfg, repoByID, err := loadRefCheckRepos(input, needsConfig)
+	if err != nil {
+		return RefCheckReport{}, err
+	}
+	state := refCheckState{
+		input:    input,
+		cfg:      cfg,
+		repoByID: repoByID,
+		caches:   map[string]*repoRefCache{},
+		report:   &report,
+	}
+	for _, entry := range scanned {
+		if err := state.checkRef(ctx, entry); err != nil {
 			return RefCheckReport{}, err
 		}
-		cfg = loadedCfg
-		for _, entry := range cfg.Repos {
-			id := strings.TrimSpace(entry.ID)
-			if id != "" {
-				repoByID[id] = RepoEntry{
-					ID:          id,
-					Description: strings.TrimSpace(entry.Description),
-					Key:         strings.TrimSpace(entry.Key),
-				}
-			}
-		}
 	}
-
-	// 只有确实命中了至少一个本地已注册仓库时才校验 endpoint，避免无注册仓库时误报端点错。
-	endpointChecked := false
-	normalizedEndpoint := ""
-	caches := map[string]*repoRefCache{}
-
-	for _, entry := range scanned {
-		ref := entry.ref
-		if ref.FormatError != "" {
-			report.appendItem(RefCheckItem{
-				File:     entry.file,
-				Line:     ref.Line,
-				Raw:      ref.Raw,
-				Severity: RefSeverityError,
-				Kind:     RefKindFormatError,
-				Message:  ref.FormatError,
-			})
-			continue
-		}
-
-		repoEntry, registered := repoByID[ref.RepoID]
-		if !registered {
-			report.appendItem(RefCheckItem{
-				File:          entry.file,
-				Line:          ref.Line,
-				Raw:           ref.Raw,
-				Repo:          ref.RepoID,
-				NoteID:        ref.NoteID,
-				PinnedVersion: ref.PinnedVersion,
-				Severity:      RefSeverityError,
-				Kind:          RefKindRepoNotRegistered,
-				Message:       fmt.Sprintf("仓库 %q 未在本地注册（请运行 hyp repo list 查看，或使用 hyp repo add 注册）", ref.RepoID),
-			})
-			continue
-		}
-
-		if repoEntry.Key == "" {
-			return RefCheckReport{}, coded(CodeConfigInvalid, "仓库 %q 缺少访问钥匙（key），请使用 hyp repo add 更新配置", repoEntry.ID)
-		}
-		if !endpointChecked {
-			ep, epErr := NormalizeAccessEndpoint(cfg.Endpoint)
-			if epErr != nil {
-				return RefCheckReport{}, coded(CodeConfigInvalid, "%s", epErr.Error())
-			}
-			normalizedEndpoint = ep
-			endpointChecked = true
-		}
-
-		cache := caches[repoEntry.ID]
-		if cache == nil {
-			cache = &repoRefCache{}
-			caches[repoEntry.ID] = cache
-		}
-		client := newRPCClient(normalizedEndpoint, repoEntry.Key, input.TimeoutMs)
-
-		if !cache.loaded {
-			notes, loadErr := fetchRepoNoteIndex(ctx, client)
-			cache.loaded = true
-			if loadErr != nil {
-				if IsNetworkError(loadErr) {
-					return RefCheckReport{}, loadErr
-				}
-				cache.repoErr = loadErr
-			} else {
-				cache.notes = notes
-			}
-		}
-		if cache.repoErr != nil {
-			report.appendItem(RefCheckItem{
-				File:          entry.file,
-				Line:          ref.Line,
-				Raw:           ref.Raw,
-				Repo:          ref.RepoID,
-				NoteID:        ref.NoteID,
-				PinnedVersion: ref.PinnedVersion,
-				Severity:      RefSeverityError,
-				Kind:          RefKindRepoError,
-				Message:       fmt.Sprintf("查询仓库 %q 失败：%s", ref.RepoID, cache.repoErr.Error()),
-			})
-			continue
-		}
-
-		meta, exists := cache.notes[ref.NoteID]
-		if !exists {
-			if !cache.trashLoaded {
-				trashNotes, trashErr := fetchRepoTrashNotes(ctx, client)
-				cache.trashLoaded = true
-				if trashErr != nil {
-					if IsNetworkError(trashErr) {
-						return RefCheckReport{}, trashErr
-					}
-					cache.trashNotes = map[string]trashItem{}
-				} else {
-					cache.trashNotes = trashNotes
-				}
-			}
-			if trashed, inTrash := cache.trashNotes[ref.NoteID]; inTrash {
-				msg := fmt.Sprintf("笔记 %s 已进回收站", ref.NoteID)
-				if title := strings.TrimSpace(trashed.Title); title != "" {
-					msg += fmt.Sprintf("（《%s》）", title)
-				}
-				report.appendItem(RefCheckItem{
-					File:          entry.file,
-					Line:          ref.Line,
-					Raw:           ref.Raw,
-					Repo:          ref.RepoID,
-					NoteID:        ref.NoteID,
-					PinnedVersion: ref.PinnedVersion,
-					Title:         trashed.Title,
-					Dir:           trashed.OriginalDir,
-					Severity:      RefSeverityError,
-					Kind:          RefKindInTrash,
-					Message:       msg,
-				})
-				continue
-			}
-			report.appendItem(RefCheckItem{
-				File:          entry.file,
-				Line:          ref.Line,
-				Raw:           ref.Raw,
-				Repo:          ref.RepoID,
-				NoteID:        ref.NoteID,
-				PinnedVersion: ref.PinnedVersion,
-				Severity:      RefSeverityError,
-				Kind:          RefKindNotFound,
-				Message:       fmt.Sprintf("笔记不存在：%s（仓库 %s）", ref.NoteID, ref.RepoID),
-			})
-			continue
-		}
-
-		currentVersion := int64(meta.UpdatedAtMs)
-		if ref.HasVersion && currentVersion != ref.PinnedVersion {
-			report.appendItem(RefCheckItem{
-				File:           entry.file,
-				Line:           ref.Line,
-				Raw:            ref.Raw,
-				Repo:           ref.RepoID,
-				NoteID:         ref.NoteID,
-				PinnedVersion:  ref.PinnedVersion,
-				CurrentVersion: currentVersion,
-				Title:          meta.Title,
-				Dir:            meta.Dir,
-				Severity:       RefSeverityWarning,
-				Kind:           RefKindOutdated,
-				Message:        fmt.Sprintf("笔记《%s》已有更新（锚定版本 %d，当前版本 %d）", firstNonEmpty(meta.Title, ref.NoteID), ref.PinnedVersion, currentVersion),
-			})
-			continue
-		}
-
-		msg := fmt.Sprintf("有效（《%s》）", firstNonEmpty(meta.Title, ref.NoteID))
-		if ref.HasVersion {
-			msg = fmt.Sprintf("有效且版本一致（《%s》，updatedAtMs=%d）", firstNonEmpty(meta.Title, ref.NoteID), currentVersion)
-		}
-		report.appendItem(RefCheckItem{
-			File:           entry.file,
-			Line:           ref.Line,
-			Raw:            ref.Raw,
-			Repo:           ref.RepoID,
-			NoteID:         ref.NoteID,
-			PinnedVersion:  ref.PinnedVersion,
-			CurrentVersion: currentVersion,
-			Title:          meta.Title,
-			Dir:            meta.Dir,
-			Severity:       RefSeverityOK,
-			Kind:           RefKindOK,
-			Message:        msg,
-		})
-	}
-
 	return report, nil
+}
+
+// loadRefCheckRepos 按需加载便携配置并建立仓库索引。
+func loadRefCheckRepos(input RefCheckInput, needsConfig bool) (PortableConfig, map[string]RepoEntry, error) {
+	repoByID := map[string]RepoEntry{}
+	if !needsConfig {
+		return PortableConfig{}, repoByID, nil
+	}
+	cfg, err := loadRefCheckConfig(input.Config, input.DataDir)
+	if err != nil {
+		return PortableConfig{}, nil, err
+	}
+	for _, entry := range cfg.Repos {
+		id := strings.TrimSpace(entry.ID)
+		if id != "" {
+			repoByID[id] = RepoEntry{
+				ID:          id,
+				Description: strings.TrimSpace(entry.Description),
+				Key:         strings.TrimSpace(entry.Key),
+			}
+		}
+	}
+	return cfg, repoByID, nil
+}
+
+// refCheckState 承载一次引用核对的可变状态：仓库索引、按仓库缓存与报告累积。
+type refCheckState struct {
+	input              RefCheckInput
+	cfg                PortableConfig
+	repoByID           map[string]RepoEntry
+	caches             map[string]*repoRefCache
+	report             *RefCheckReport
+	endpointChecked    bool
+	normalizedEndpoint string
+}
+
+func (state *refCheckState) checkRef(ctx context.Context, entry scannedRef) error {
+	ref := entry.ref
+	if ref.FormatError != "" {
+		state.report.appendItem(formatErrorRefItem(entry))
+		return nil
+	}
+	repoEntry, registered := state.repoByID[ref.RepoID]
+	if !registered {
+		state.report.appendItem(repoNotRegisteredRefItem(entry))
+		return nil
+	}
+	if repoEntry.Key == "" {
+		return coded(CodeConfigInvalid, "仓库 %q 缺少访问钥匙（key），请使用 hyp repo add 更新配置", repoEntry.ID)
+	}
+	endpoint, err := state.endpoint()
+	if err != nil {
+		return err
+	}
+	client := newRPCClient(endpoint, repoEntry.Key, state.input.TimeoutMs)
+	cache, err := state.loadRepoRefCache(ctx, repoEntry.ID, client)
+	if err != nil {
+		return err
+	}
+	if state.reportRepoError(entry, cache) {
+		return nil
+	}
+	return state.checkRefNote(ctx, entry, cache, client)
+}
+
+// reportRepoError 把仓库级业务错误计入报告；返回是否已就此结束该条引用。
+func (state *refCheckState) reportRepoError(entry scannedRef, cache *repoRefCache) bool {
+	if cache.repoErr == nil {
+		return false
+	}
+	state.report.appendItem(repoErrorRefItem(entry, cache.repoErr))
+	return true
+}
+
+// endpoint 惰性校验并缓存访问端点：只有确实命中本地注册仓库时才校验，避免无注册仓库时误报端点错。
+func (state *refCheckState) endpoint() (string, error) {
+	if state.endpointChecked {
+		return state.normalizedEndpoint, nil
+	}
+	ep, err := NormalizeAccessEndpoint(state.cfg.Endpoint)
+	if err != nil {
+		return "", coded(CodeConfigInvalid, "%s", err.Error())
+	}
+	state.normalizedEndpoint = ep
+	state.endpointChecked = true
+	return ep, nil
+}
+
+// loadRepoRefCache 按仓库加载一次笔记索引；网络错误向上抛出，业务错误记入缓存供逐条报告。
+func (state *refCheckState) loadRepoRefCache(ctx context.Context, repoID string, client *rpcClient) (*repoRefCache, error) {
+	cache := state.caches[repoID]
+	if cache == nil {
+		cache = &repoRefCache{}
+		state.caches[repoID] = cache
+	}
+	if cache.loaded {
+		return cache, nil
+	}
+	notes, err := fetchRepoNoteIndex(ctx, client)
+	cache.loaded = true
+	if IsNetworkError(err) {
+		return nil, err
+	}
+	if err != nil {
+		cache.repoErr = err
+	}
+	cache.notes = notes
+	return cache, nil
+}
+
+func (state *refCheckState) checkRefNote(ctx context.Context, entry scannedRef, cache *repoRefCache, client *rpcClient) error {
+	ref := entry.ref
+	meta, exists := cache.notes[ref.NoteID]
+	if !exists {
+		if err := state.loadTrashNotes(ctx, cache, client); err != nil {
+			return err
+		}
+		if trashed, inTrash := cache.trashNotes[ref.NoteID]; inTrash {
+			state.report.appendItem(inTrashRefItem(entry, trashed))
+			return nil
+		}
+		state.report.appendItem(notFoundRefItem(entry))
+		return nil
+	}
+	currentVersion := int64(meta.UpdatedAtMs)
+	if ref.HasVersion && currentVersion != ref.PinnedVersion {
+		state.report.appendItem(outdatedRefItem(entry, meta, currentVersion))
+		return nil
+	}
+	state.report.appendItem(okRefItem(entry, meta, currentVersion))
+	return nil
+}
+
+// loadTrashNotes 惰性加载仓库回收站；网络错误向上抛出，业务错误按空回收站处理。
+func (state *refCheckState) loadTrashNotes(ctx context.Context, cache *repoRefCache, client *rpcClient) error {
+	if cache.trashLoaded {
+		return nil
+	}
+	trashNotes, err := fetchRepoTrashNotes(ctx, client)
+	cache.trashLoaded = true
+	if err != nil {
+		if IsNetworkError(err) {
+			return err
+		}
+		cache.trashNotes = map[string]trashItem{}
+		return nil
+	}
+	cache.trashNotes = trashNotes
+	return nil
+}
+
+// baseRefCheckItem 构造带文件、行号、原文与仓库信息的核对条目骨架。
+func baseRefCheckItem(entry scannedRef) RefCheckItem {
+	return RefCheckItem{
+		File:          entry.file,
+		Line:          entry.ref.Line,
+		Raw:           entry.ref.Raw,
+		Repo:          entry.ref.RepoID,
+		NoteID:        entry.ref.NoteID,
+		PinnedVersion: entry.ref.PinnedVersion,
+	}
+}
+
+func formatErrorRefItem(entry scannedRef) RefCheckItem {
+	item := baseRefCheckItem(entry)
+	item.Severity = RefSeverityError
+	item.Kind = RefKindFormatError
+	item.Message = entry.ref.FormatError
+	return item
+}
+
+func repoNotRegisteredRefItem(entry scannedRef) RefCheckItem {
+	item := baseRefCheckItem(entry)
+	item.Severity = RefSeverityError
+	item.Kind = RefKindRepoNotRegistered
+	item.Message = fmt.Sprintf("仓库 %q 未在本地注册（请运行 hyp repo list 查看，或使用 hyp repo add 注册）", entry.ref.RepoID)
+	return item
+}
+
+func repoErrorRefItem(entry scannedRef, repoErr error) RefCheckItem {
+	item := baseRefCheckItem(entry)
+	item.Severity = RefSeverityError
+	item.Kind = RefKindRepoError
+	item.Message = fmt.Sprintf("查询仓库 %q 失败：%s", entry.ref.RepoID, repoErr.Error())
+	return item
+}
+
+func inTrashRefItem(entry scannedRef, trashed trashItem) RefCheckItem {
+	item := baseRefCheckItem(entry)
+	item.Title = trashed.Title
+	item.Dir = trashed.OriginalDir
+	item.Severity = RefSeverityError
+	item.Kind = RefKindInTrash
+	item.Message = fmt.Sprintf("笔记 %s 已进回收站", entry.ref.NoteID)
+	if title := strings.TrimSpace(trashed.Title); title != "" {
+		item.Message += fmt.Sprintf("（《%s》）", title)
+	}
+	return item
+}
+
+func notFoundRefItem(entry scannedRef) RefCheckItem {
+	item := baseRefCheckItem(entry)
+	item.Severity = RefSeverityError
+	item.Kind = RefKindNotFound
+	item.Message = fmt.Sprintf("笔记不存在：%s（仓库 %s）", entry.ref.NoteID, entry.ref.RepoID)
+	return item
+}
+
+func outdatedRefItem(entry scannedRef, meta noteMeta, currentVersion int64) RefCheckItem {
+	item := baseRefCheckItem(entry)
+	item.CurrentVersion = currentVersion
+	item.Title = meta.Title
+	item.Dir = meta.Dir
+	item.Severity = RefSeverityWarning
+	item.Kind = RefKindOutdated
+	item.Message = fmt.Sprintf("笔记《%s》已有更新（锚定版本 %d，当前版本 %d）", firstNonEmpty(meta.Title, entry.ref.NoteID), entry.ref.PinnedVersion, currentVersion)
+	return item
+}
+
+func okRefItem(entry scannedRef, meta noteMeta, currentVersion int64) RefCheckItem {
+	item := baseRefCheckItem(entry)
+	item.CurrentVersion = currentVersion
+	item.Title = meta.Title
+	item.Dir = meta.Dir
+	item.Severity = RefSeverityOK
+	item.Kind = RefKindOK
+	item.Message = fmt.Sprintf("有效（《%s》）", firstNonEmpty(meta.Title, entry.ref.NoteID))
+	if entry.ref.HasVersion {
+		item.Message = fmt.Sprintf("有效且版本一致（《%s》，updatedAtMs=%d）", firstNonEmpty(meta.Title, entry.ref.NoteID), currentVersion)
+	}
+	return item
 }
 
 func (r *RefCheckReport) appendItem(item RefCheckItem) {

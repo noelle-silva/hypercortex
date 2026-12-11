@@ -31,7 +31,7 @@ func runVersionGroup(ctx context.Context, args []string, ioStreams IO) int {
 				},
 			}, true)
 		}
-		fmt.Fprintf(ioStreams.Stdout, "hyp %s\n", hypcli.Version())
+		writeFormat(ioStreams.Stdout, "hyp %s\n", hypcli.Version())
 		return 0
 	}
 	if strings.EqualFold(sub, "help") {
@@ -203,7 +203,7 @@ func runVersionDiff(ctx context.Context, args []string, ioStreams IO) int {
 }
 
 func printVersionHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp version - 查看 CLI 版本或管理笔记版本快照
+	writeText(w, `hyp version - 查看 CLI 版本或管理笔记版本快照
 
 用法:
   hyp version                                    查看 CLI 版本
@@ -218,7 +218,7 @@ func printVersionHelp(w io.Writer) {
 }
 
 func printVersionListHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp version list - 列出笔记的版本快照（按发布时间倒序）
+	writeText(w, `hyp version list - 列出笔记的版本快照（按发布时间倒序）
 
 用法:
   hyp version list (--dir <DIR> | --note-id <ID>) [--limit N]
@@ -237,7 +237,7 @@ func printVersionListHelp(w io.Writer) {
 }
 
 func printVersionReadHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp version read - 读取版本快照正文（按行续读）
+	writeText(w, `hyp version read - 读取版本快照正文（按行续读）
 
 用法:
   hyp version read (--dir <DIR> | --note-id <ID>) --version-id <VID> [--offset N] [--limit N] [--raw]
@@ -259,7 +259,7 @@ func printVersionReadHelp(w io.Writer) {
 }
 
 func printVersionPublishHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp version publish - 为笔记当前内容发布版本快照
+	writeText(w, `hyp version publish - 为笔记当前内容发布版本快照
 
 用法:
   hyp version publish (--dir <DIR> | --note-id <ID>)
@@ -282,7 +282,7 @@ Windows 命令行提示:
 }
 
 func printVersionDiffHelp(w io.Writer) {
-	fmt.Fprint(w, `hyp version diff - 对比两个版本快照
+	writeText(w, `hyp version diff - 对比两个版本快照
 
 用法:
   hyp version diff (--dir <DIR> | --note-id <ID>) --from <V1> --to <V2>

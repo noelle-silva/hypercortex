@@ -30,12 +30,7 @@ func (svc *service) queryAssetSearch(query assetSearchQuery) (assetPoolPage, err
 	if err != nil {
 		return assetPoolPage{}, err
 	}
-	explicitFields := len(fieldSet) > 0
-	matchName := !explicitFields || fieldSet["name"]
-	matchRemark := !explicitFields || fieldSet["remark"]
-	matchTags := !explicitFields || fieldSet["tags"]
-
-	tokens := normalizeSearchTokens(query.Query)
+	matcher := newAssetSearchMatcher(query.Query, fieldSet)
 	kind := strings.TrimSpace(query.Kind)
 
 	items, err := svc.listAssets(query.Scope)
@@ -43,41 +38,14 @@ func (svc *service) queryAssetSearch(query assetSearchQuery) (assetPoolPage, err
 		return assetPoolPage{}, err
 	}
 
-	type assetSearchHit struct {
-		item  assetPoolItem
-		score int
-	}
 	hits := []assetSearchHit{}
 	for _, item := range items {
-		if kind != "" && item.Kind != kind {
+		if !assetSearchMatches(item, query, kind) {
 			continue
 		}
-		if query.SizeFrom > 0 && float64(item.Size) < query.SizeFrom {
+		score, matched := matcher.score(item)
+		if !matched {
 			continue
-		}
-		if query.SizeTo > 0 && float64(item.Size) > query.SizeTo {
-			continue
-		}
-		if query.UpdatedFromMs > 0 && item.UpdatedAtMs < query.UpdatedFromMs {
-			continue
-		}
-		if query.UpdatedToMs > 0 && item.UpdatedAtMs > query.UpdatedToMs {
-			continue
-		}
-		score := 0
-		if len(tokens) > 0 {
-			if matchName && textMatchesTokens(assetSearchNameText(item), tokens) {
-				score += 12
-			}
-			if matchRemark && textMatchesTokens(item.Remark, tokens) {
-				score += 6
-			}
-			if matchTags && len(item.Tags) > 0 && textMatchesTokens(strings.Join(item.Tags, " "), tokens) {
-				score += 6
-			}
-			if score == 0 {
-				continue
-			}
 		}
 		hits = append(hits, assetSearchHit{item: item, score: score})
 	}
@@ -103,6 +71,71 @@ func (svc *service) queryAssetSearch(query assetSearchQuery) (assetPoolPage, err
 		out = append(out, hit.item)
 	}
 	return assetPoolPage{Items: out, Total: total}, nil
+}
+
+// assetSearchHit 是附件搜索的中间命中：保留条目本身与文本得分，供排序后截窗。
+type assetSearchHit struct {
+	item  assetPoolItem
+	score int
+}
+
+// assetSearchMatcher 汇总一次搜索的关键词与文本维度开关，避免在循环里重复解析。
+type assetSearchMatcher struct {
+	tokens      []string
+	matchName   bool
+	matchRemark bool
+	matchTags   bool
+}
+
+func newAssetSearchMatcher(rawQuery string, fieldSet map[string]bool) assetSearchMatcher {
+	explicitFields := len(fieldSet) > 0
+	return assetSearchMatcher{
+		tokens:      normalizeSearchTokens(rawQuery),
+		matchName:   !explicitFields || fieldSet["name"],
+		matchRemark: !explicitFields || fieldSet["remark"],
+		matchTags:   !explicitFields || fieldSet["tags"],
+	}
+}
+
+// score 返回附件命中得分；无关键词时全部命中且得分为 0。
+func (matcher assetSearchMatcher) score(item assetPoolItem) (int, bool) {
+	if len(matcher.tokens) == 0 {
+		return 0, true
+	}
+	score := 0
+	if matcher.matchName && textMatchesTokens(assetSearchNameText(item), matcher.tokens) {
+		score += 12
+	}
+	if matcher.matchRemark && textMatchesTokens(item.Remark, matcher.tokens) {
+		score += 6
+	}
+	if matcher.matchTags && len(item.Tags) > 0 && textMatchesTokens(strings.Join(item.Tags, " "), matcher.tokens) {
+		score += 6
+	}
+	if score == 0 {
+		return 0, false
+	}
+	return score, true
+}
+
+// assetSearchMatches 判断附件是否满足类型、大小与时间范围过滤。
+func assetSearchMatches(item assetPoolItem, query assetSearchQuery, kind string) bool {
+	if kind != "" && item.Kind != kind {
+		return false
+	}
+	if query.SizeFrom > 0 && float64(item.Size) < query.SizeFrom {
+		return false
+	}
+	if query.SizeTo > 0 && float64(item.Size) > query.SizeTo {
+		return false
+	}
+	if query.UpdatedFromMs > 0 && item.UpdatedAtMs < query.UpdatedFromMs {
+		return false
+	}
+	if query.UpdatedToMs > 0 && item.UpdatedAtMs > query.UpdatedToMs {
+		return false
+	}
+	return true
 }
 
 // assetSearchNameText 汇总附件的「名字」文本：显示名 / 来源名（不含系统编号）。

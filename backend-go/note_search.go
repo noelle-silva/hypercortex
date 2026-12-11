@@ -96,7 +96,10 @@ func (svc *service) loadNoteSearchIndex(scope string) (noteSearchIndex, error) {
 	}
 	idx := noteSearchIndex{Version: noteSearchIndexVersion, Notes: map[string]noteSearchEntry{}}
 	if err := readJSONFile(path, &idx); err != nil {
-		return noteSearchIndex{Version: noteSearchIndexVersion, Notes: map[string]noteSearchEntry{}}, nil
+		if errors.Is(err, os.ErrNotExist) {
+			return noteSearchIndex{Version: noteSearchIndexVersion, Notes: map[string]noteSearchEntry{}}, nil
+		}
+		return noteSearchIndex{}, err
 	}
 	// 结构版本落后：按当前协议整体重建，保证筛选语义（面清单口径）对所有笔记一致生效。
 	if idx.Version != noteSearchIndexVersion {
@@ -363,12 +366,7 @@ func (svc *service) queryNoteSearch(query noteSearchQuery) (noteSearchResult, er
 	if err != nil {
 		return result, err
 	}
-	explicitFields := len(fieldSet) > 0
-	matchTitle := !explicitFields || fieldSet["title"]
-	matchDescription := !explicitFields || fieldSet["description"]
-	matchTags := !explicitFields || fieldSet["tags"]
-	matchContent := !explicitFields || fieldSet["content"]
-	matchID := !explicitFields
+	matcher := newNoteSearchMatcher(query.Query, fieldSet)
 
 	// 面类型筛选先校验再读索引：未知类型在产生任何检索副作用之前快速失败。
 	kindSet, appliedKinds, err := normalizeSearchFaceKinds(query.FaceKinds)
@@ -376,80 +374,22 @@ func (svc *service) queryNoteSearch(query noteSearchQuery) (noteSearchResult, er
 		return result, err
 	}
 	result.AppliedFaceKinds = appliedKinds
-	tokens := normalizeSearchTokens(query.Query)
 	idx, err := svc.loadNoteSearchIndex(query.Scope)
 	if err != nil {
 		return result, err
 	}
-	// 收藏夹范围：非空时只在「该收藏夹（含嵌套子收藏夹）所含笔记」中搜索。
-	var folderNoteIDs map[string]bool
-	if folderID := strings.TrimSpace(query.FolderID); folderID != "" {
-		doc, _, err := svc.tryLoadFavorites(query.Scope)
-		if err != nil {
-			return result, err
-		}
-		ids, err := collectFavoriteNoteIDs(doc, folderID)
-		if err != nil {
-			return result, err
-		}
-		folderNoteIDs = ids
+	folderNoteIDs, err := svc.searchFolderNoteIDs(query)
+	if err != nil {
+		return result, err
 	}
 
 	hits := []noteSearchHit{}
 	for noteID, entry := range idx.Notes {
-		if folderNoteIDs != nil && !folderNoteIDs[noteID] {
+		if !noteSearchMatches(noteID, entry, query, folderNoteIDs, kindSet) {
 			continue
 		}
-		if query.UpdatedFromMs > 0 && entry.UpdatedAtMs < query.UpdatedFromMs {
-			continue
-		}
-		if query.UpdatedToMs > 0 && entry.UpdatedAtMs > query.UpdatedToMs {
-			continue
-		}
-		// 面类型筛选是笔记级硬过滤：无论有无关键词，只保留至少含一个所请求面类型的笔记。
-		if len(kindSet) > 0 && !noteHasAnyFaceKind(entry, kindSet) {
-			continue
-		}
-		hit := noteSearchHit{NoteID: noteID, Title: entry.Title, Description: entry.Description, Dir: entry.Dir, CreatedAtMs: entry.CreatedAtMs, UpdatedAtMs: entry.UpdatedAtMs}
-		// 无关键词：不参与文本匹配，全部列入（排序落到更新时间倒序）。
-		if len(tokens) == 0 {
-			hits = append(hits, hit)
-			continue
-		}
-		if matchTitle && textMatchesTokens(entry.Title, tokens) {
-			hit.NoteFields = append(hit.NoteFields, "title")
-			hit.score += 12
-		}
-		if matchDescription && textMatchesTokens(entry.Description, tokens) {
-			hit.NoteFields = append(hit.NoteFields, "description")
-			hit.score += 6
-		}
-		if matchTags && len(entry.Tags) > 0 && textMatchesTokens(strings.Join(entry.Tags, " "), tokens) {
-			hit.NoteFields = append(hit.NoteFields, "tags")
-			hit.score += 6
-		}
-		if matchID && textMatchesTokens(noteID, tokens) {
-			hit.NoteFields = append(hit.NoteFields, "id")
-			hit.score += 4
-		}
-		if matchContent {
-			for _, face := range entry.Faces {
-				if len(kindSet) > 0 && !kindSet[face.Kind] {
-					continue
-				}
-				if !textMatchesTokens(face.Text, tokens) {
-					continue
-				}
-				hit.FaceHits = append(hit.FaceHits, noteSearchFaceHit{
-					FaceID:  face.FaceID,
-					Kind:    face.Kind,
-					Title:   face.Title,
-					Snippet: makeSearchSnippet(face.Text, tokens),
-				})
-				hit.score += 8
-			}
-		}
-		if len(hit.NoteFields) == 0 && len(hit.FaceHits) == 0 {
+		hit, matched := matcher.score(noteID, entry, kindSet)
+		if !matched {
 			continue
 		}
 		hits = append(hits, hit)
@@ -464,16 +404,126 @@ func (svc *service) queryNoteSearch(query noteSearchQuery) (noteSearchResult, er
 		return hits[i].NoteID < hits[j].NoteID
 	})
 	result.Total = len(hits)
-	if offset >= len(hits) {
-		hits = []noteSearchHit{}
-	} else {
-		hits = hits[offset:]
-		if len(hits) > limit {
-			hits = hits[:limit]
-		}
-	}
-	result.Items = hits
+	result.Items = paginateNoteSearchHits(hits, limit, offset)
 	return result, nil
+}
+
+// noteSearchMatcher 汇总一次笔记搜索的关键词与匹配维度开关。
+type noteSearchMatcher struct {
+	tokens           []string
+	matchTitle       bool
+	matchDescription bool
+	matchTags        bool
+	matchContent     bool
+	matchID          bool
+}
+
+func newNoteSearchMatcher(rawQuery string, fieldSet map[string]bool) noteSearchMatcher {
+	explicitFields := len(fieldSet) > 0
+	return noteSearchMatcher{
+		tokens:           normalizeSearchTokens(rawQuery),
+		matchTitle:       !explicitFields || fieldSet["title"],
+		matchDescription: !explicitFields || fieldSet["description"],
+		matchTags:        !explicitFields || fieldSet["tags"],
+		matchContent:     !explicitFields || fieldSet["content"],
+		matchID:          !explicitFields,
+	}
+}
+
+// score 计算笔记命中；无关键词时全部命中且得分为 0。
+func (matcher noteSearchMatcher) score(noteID string, entry noteSearchEntry, kindSet map[string]bool) (noteSearchHit, bool) {
+	hit := noteSearchHit{NoteID: noteID, Title: entry.Title, Description: entry.Description, Dir: entry.Dir, CreatedAtMs: entry.CreatedAtMs, UpdatedAtMs: entry.UpdatedAtMs}
+	// 无关键词：不参与文本匹配，全部列入（排序落到更新时间倒序）。
+	if len(matcher.tokens) == 0 {
+		return hit, true
+	}
+	if matcher.matchTitle && textMatchesTokens(entry.Title, matcher.tokens) {
+		hit.NoteFields = append(hit.NoteFields, "title")
+		hit.score += 12
+	}
+	if matcher.matchDescription && textMatchesTokens(entry.Description, matcher.tokens) {
+		hit.NoteFields = append(hit.NoteFields, "description")
+		hit.score += 6
+	}
+	if matcher.matchTags && len(entry.Tags) > 0 && textMatchesTokens(strings.Join(entry.Tags, " "), matcher.tokens) {
+		hit.NoteFields = append(hit.NoteFields, "tags")
+		hit.score += 6
+	}
+	if matcher.matchID && textMatchesTokens(noteID, matcher.tokens) {
+		hit.NoteFields = append(hit.NoteFields, "id")
+		hit.score += 4
+	}
+	if matcher.matchContent {
+		hit.FaceHits = scoreNoteFaceHits(entry.Faces, kindSet, matcher.tokens, &hit.score)
+	}
+	if len(hit.NoteFields) == 0 && len(hit.FaceHits) == 0 {
+		return noteSearchHit{}, false
+	}
+	return hit, true
+}
+
+// scoreNoteFaceHits 收集命中的面内容片段，并把面命中得分累加到笔记命中上。
+func scoreNoteFaceHits(faces []noteSearchFaceEntry, kindSet map[string]bool, tokens []string, score *float64) []noteSearchFaceHit {
+	hits := []noteSearchFaceHit{}
+	for _, face := range faces {
+		if len(kindSet) > 0 && !kindSet[face.Kind] {
+			continue
+		}
+		if !textMatchesTokens(face.Text, tokens) {
+			continue
+		}
+		hits = append(hits, noteSearchFaceHit{
+			FaceID:  face.FaceID,
+			Kind:    face.Kind,
+			Title:   face.Title,
+			Snippet: makeSearchSnippet(face.Text, tokens),
+		})
+		*score += 8
+	}
+	return hits
+}
+
+// noteSearchMatches 判断笔记是否满足收藏夹范围、更新时间与面类型过滤。
+func noteSearchMatches(noteID string, entry noteSearchEntry, query noteSearchQuery, folderNoteIDs map[string]bool, kindSet map[string]bool) bool {
+	if folderNoteIDs != nil && !folderNoteIDs[noteID] {
+		return false
+	}
+	if query.UpdatedFromMs > 0 && entry.UpdatedAtMs < query.UpdatedFromMs {
+		return false
+	}
+	if query.UpdatedToMs > 0 && entry.UpdatedAtMs > query.UpdatedToMs {
+		return false
+	}
+	// 面类型筛选是笔记级硬过滤：无论有无关键词，只保留至少含一个所请求面类型的笔记。
+	if len(kindSet) > 0 && !noteHasAnyFaceKind(entry, kindSet) {
+		return false
+	}
+	return true
+}
+
+// searchFolderNoteIDs 解析收藏夹范围：非空时只在「该收藏夹（含嵌套子收藏夹）所含笔记」中搜索。
+func (svc *service) searchFolderNoteIDs(query noteSearchQuery) (map[string]bool, error) {
+	folderID := strings.TrimSpace(query.FolderID)
+	if folderID == "" {
+		return nil, nil
+	}
+	doc, _, err := svc.tryLoadFavorites(query.Scope)
+	if err != nil {
+		return nil, err
+	}
+	return collectFavoriteNoteIDs(doc, folderID)
+}
+
+// paginateNoteSearchHits 按窗口截取命中结果。
+func paginateNoteSearchHits(hits []noteSearchHit, limit int, offset int) []noteSearchHit {
+	if offset >= len(hits) {
+		return []noteSearchHit{}
+	}
+	hits = hits[offset:]
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits
 }
 
 /* ------------------------------------------------------------------ */

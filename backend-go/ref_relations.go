@@ -39,17 +39,9 @@ func (svc *service) queryRefRelations(scope string, noteID string, radius int, d
 	if focus == "" {
 		return refRelationResult{}, fmt.Errorf("缺少笔记标识")
 	}
-	if radius <= 0 {
-		radius = 1
-	}
-	dir := strings.ToLower(strings.TrimSpace(direction))
-	if dir == "" {
-		dir = "both"
-	}
-	switch dir {
-	case "both", "outgoing", "incoming":
-	default:
-		return refRelationResult{}, coded(codeUnknownRelationDirection, "未知关系方向：%s（可选 both/outgoing/incoming）", direction)
+	radius, dir, err := normalizeRefRelationQuery(radius, direction)
+	if err != nil {
+		return refRelationResult{}, err
 	}
 
 	noteIdx, err := svc.loadNoteIndex(scope)
@@ -63,6 +55,30 @@ func (svc *service) queryRefRelations(scope string, noteID string, radius int, d
 	if err != nil {
 		return refRelationResult{}, err
 	}
+	outgoing, incoming := buildRefRelationGraph(idx)
+	distance := collectRefRelationDistances(focus, radius, dir, outgoing, incoming)
+	return buildRefRelationResult(distance, outgoing), nil
+}
+
+// normalizeRefRelationQuery 校验并补齐关系查询参数：半径缺省 1 跳，方向缺省 both。
+func normalizeRefRelationQuery(radius int, direction string) (int, string, error) {
+	if radius <= 0 {
+		radius = 1
+	}
+	dir := strings.ToLower(strings.TrimSpace(direction))
+	if dir == "" {
+		dir = "both"
+	}
+	switch dir {
+	case "both", "outgoing", "incoming":
+		return radius, dir, nil
+	default:
+		return 0, "", coded(codeUnknownRelationDirection, "未知关系方向：%s（可选 both/outgoing/incoming）", direction)
+	}
+}
+
+// buildRefRelationGraph 把引用索引展开为按笔记聚合的出链与被引用邻接表。
+func buildRefRelationGraph(idx noteRefIndex) (map[string][]refRelationEdge, map[string][]refRelationEdge) {
 	outgoing := map[string][]refRelationEdge{}
 	incoming := map[string][]refRelationEdge{}
 	for fromNote, faces := range idx {
@@ -74,7 +90,11 @@ func (svc *service) queryRefRelations(scope string, noteID string, radius int, d
 			}
 		}
 	}
+	return outgoing, incoming
+}
 
+// collectRefRelationDistances 按方向与半径做广度优先扩展，返回每个可达笔记的最少跳数。
+func collectRefRelationDistances(focus string, radius int, dir string, outgoing map[string][]refRelationEdge, incoming map[string][]refRelationEdge) map[string]int {
 	distance := map[string]int{focus: 0}
 	queue := []string{focus}
 	for len(queue) > 0 {
@@ -101,7 +121,11 @@ func (svc *service) queryRefRelations(scope string, noteID string, radius int, d
 			}
 		}
 	}
+	return distance
+}
 
+// buildRefRelationResult 收集子图节点与两端都在子图内的引用边，并按稳定顺序排序。
+func buildRefRelationResult(distance map[string]int, outgoing map[string][]refRelationEdge) refRelationResult {
 	result := refRelationResult{Nodes: []refRelationNode{}, Edges: []refRelationEdge{}}
 	for id, hops := range distance {
 		result.Nodes = append(result.Nodes, refRelationNode{NoteID: id, Distance: hops})
@@ -136,5 +160,5 @@ func (svc *service) queryRefRelations(scope string, noteID string, radius int, d
 		}
 		return a.ToFaceID < b.ToFaceID
 	})
-	return result, nil
+	return result
 }

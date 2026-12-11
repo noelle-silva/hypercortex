@@ -223,8 +223,8 @@ func normalizeFavoritesDoc(raw any) (favoritesDoc, bool) {
 		normalizedErr = json.Unmarshal(normalizedPayload, &normalizedValue)
 	}
 	rawBytes, rawErr := json.Marshal(raw)
-	normalizedBytes, normalizedErr := json.Marshal(normalizedValue)
-	changed := rawErr != nil || normalizedErr != nil || !bytes.Equal(rawBytes, normalizedBytes)
+	normalizedBytes, normalizedOutErr := json.Marshal(normalizedValue)
+	changed := rawErr != nil || normalizedErr != nil || normalizedOutErr != nil || !bytes.Equal(rawBytes, normalizedBytes)
 	return normalized, changed
 }
 
