@@ -6,12 +6,27 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { HyperCortexApp } from './App'
 import type { WindowControlActions } from './StandaloneWindowControls'
 import { StartupRecovery, type StartupRecoveryPhase } from './StartupRecovery'
-import { getHyperCortexGateway, resetHyperCortexGateway } from '../gateway'
+import {
+  getHyperCortexGateway,
+  isTauriRuntime,
+  readHyperCortexDevDataDirStatus,
+  resetHyperCortexGateway,
+} from '../gateway'
 import type { DataDirStatus, HyperCortexGateway } from '../gateway'
 import { installExternalLinkGuard } from '../externalLinkGuard'
 
 const host = document.getElementById('app') || document.body
-const TAURI_WINDOW = getCurrentWindow()
+
+// 浏览器开发桥接没有 Tauri 窗口：安全降级为 null，窗口控制由各动作自行跳过。
+function getTauriWindowSafe(): ReturnType<typeof getCurrentWindow> | null {
+  try {
+    return getCurrentWindow()
+  } catch {
+    return null
+  }
+}
+
+const TAURI_WINDOW = getTauriWindowSafe()
 
 type FwLaunchInfo = {
   launched: boolean
@@ -20,9 +35,9 @@ type FwLaunchInfo = {
 }
 
 const WINDOW_CONTROL_ACTIONS: WindowControlActions = {
-  minimize: () => TAURI_WINDOW.minimize(),
-  toggleMaximize: () => TAURI_WINDOW.toggleMaximize(),
-  closeToTray: () => invoke('hide_to_tray'),
+  minimize: () => TAURI_WINDOW?.minimize(),
+  toggleMaximize: () => TAURI_WINDOW?.toggleMaximize(),
+  closeToTray: () => (isTauriRuntime() ? invoke<void>('hide_to_tray') : undefined),
 }
 
 const DEFAULT_LAUNCH_INFO: FwLaunchInfo = {
@@ -50,12 +65,15 @@ function HyperCortexBootstrap() {
   const markAppReady = React.useCallback(() => {
     if (appReadyRef.current) return
     appReadyRef.current = true
+    if (!isTauriRuntime()) return
     void invoke('app_ready').catch(() => {})
   }, [])
 
   const refreshStatus = React.useCallback(async (): Promise<DataDirStatus | null> => {
     try {
-      const next = await invoke<DataDirStatus>('data_dir_status')
+      const next = isTauriRuntime()
+        ? await invoke<DataDirStatus>('data_dir_status')
+        : await readHyperCortexDevDataDirStatus()
       setStatus(next)
       return next
     } catch {
@@ -71,7 +89,7 @@ function HyperCortexBootstrap() {
     setPhase('starting')
     setError(null)
     try {
-      if (options?.restartBackend) await invoke('restart_backend')
+      if (options?.restartBackend && isTauriRuntime()) await invoke('restart_backend')
       resetHyperCortexGateway()
       const nextGateway = await getHyperCortexGateway()
       if (seq !== bootSeqRef.current) return
@@ -119,10 +137,12 @@ function HyperCortexBootstrap() {
   React.useEffect(() => {
     let cancelled = false
     void (async () => {
-      const [nextLaunchInfo, nextInitialCommand] = await Promise.all([
-        invoke<FwLaunchInfo>('fw_launch_info').catch(() => DEFAULT_LAUNCH_INFO),
-        invoke<string | null>('fw_initial_command').catch(() => null),
-      ])
+      const [nextLaunchInfo, nextInitialCommand] = isTauriRuntime()
+        ? await Promise.all([
+            invoke<FwLaunchInfo>('fw_launch_info').catch(() => DEFAULT_LAUNCH_INFO),
+            invoke<string | null>('fw_initial_command').catch(() => null),
+          ])
+        : [DEFAULT_LAUNCH_INFO, null]
       if (cancelled) return
       setLaunchInfo(nextLaunchInfo)
       setInitialCommand(nextInitialCommand)
@@ -136,6 +156,7 @@ function HyperCortexBootstrap() {
   }, [connectGateway, refreshStatus])
 
   React.useEffect(() => {
+    if (!isTauriRuntime()) return
     let unlisten: (() => void) | null = null
     let cancelled = false
     void listen<{ command?: string }>('fw-app-command', event => {
@@ -182,7 +203,7 @@ function HyperCortexBootstrap() {
       windowControls={windowControls}
       onRetry={handleRetry}
       onPickDataDir={handlePickDataDir}
-      onStartDragging={() => TAURI_WINDOW.startDragging()}
+      onStartDragging={() => TAURI_WINDOW?.startDragging()}
     />
   )
 }

@@ -1,0 +1,21 @@
+version = 1
+app = "hypercortex"
+
+[resources]
+ports = ["web"]
+dirs = ["data", "temp", "logs", "evidence"]
+
+[env]
+HYPERCORTEX_HARNESS_WEB_PORT = "{{port.web}}"
+HYPERCORTEX_HARNESS_DATA_DIR = "{{dir.data}}"
+HYPERCORTEX_HARNESS_TEMP_DIR = "{{dir.temp}}"
+HYPERCORTEX_HARNESS_BACKEND_EXE = "{{var.backend_exe}}"
+
+[[process]]
+name = "dev-web"
+cmd = ["node", "scripts/dev-web-harness.mjs"]
+ready = { http = "http://127.0.0.1:{{port.web}}/__hypercortex_dev_endpoint", timeout_ms = 60000 }
+
+[protect]
+paths = ["data"]
+git_clean = true

@@ -20,6 +20,51 @@ import { HyperCortexRpc } from '../shared/rpcMethods'
 import type { BackgroundClient } from './backgroundClient'
 import type { DataDirStatus, HyperCortexGateway, LegacyDataImportResult } from './types'
 
+const TAURI_INTERNALS_PROPERTY = '__TAURI_INTERNALS__'
+const DEV_ENDPOINT_ROUTE = '/__hypercortex_dev_endpoint'
+
+export type HyperCortexDevEndpoint = {
+  url: string
+  token: string
+  dataDir: string
+}
+
+/** 是否运行在真实 Tauri 宿主中：浏览器开发服务器没有该内部对象。 */
+export function isTauriRuntime(): boolean {
+  if (typeof window === 'undefined') return false
+  const internals = (window as unknown as Record<string, unknown>)[TAURI_INTERNALS_PROPERTY]
+  return typeof internals === 'object' && internals !== null
+}
+
+// 浏览器开发桥接只在 Vite 开发期且非 Tauri 宿主时生效；正式构建会把它裁掉。
+function isDevBrowserBridge(): boolean {
+  return import.meta.env.DEV && !isTauriRuntime()
+}
+
+/** 读取 Vite 开发期只读桥接端点的后台地址与凭据。 */
+export async function readHyperCortexDevEndpoint(): Promise<HyperCortexDevEndpoint> {
+  const response = await fetch(DEV_ENDPOINT_ROUTE, { cache: 'no-store' })
+  if (!response.ok) throw new Error(`开发桥接端点不可用：HTTP ${response.status}`)
+  const payload = await response.json() as Partial<HyperCortexDevEndpoint> | null
+  const url = String(payload?.url || '')
+  const token = String(payload?.token || '')
+  const dataDir = String(payload?.dataDir || '')
+  if (!url || !token) throw new Error('开发桥接端点返回缺少 url 或 token')
+  return { url, token, dataDir }
+}
+
+/** 浏览器开发桥接的数据目录状态：目录由租约托管，必然可写。 */
+export async function readHyperCortexDevDataDirStatus(): Promise<DataDirStatus> {
+  const endpoint = await readHyperCortexDevEndpoint()
+  return {
+    dataDir: endpoint.dataDir,
+    defaultDataDir: endpoint.dataDir,
+    configuredDataDir: endpoint.dataDir,
+    writable: true,
+    error: null,
+  }
+}
+
 let gatewayCache: HyperCortexGateway | null = null
 let gatewayPromise: Promise<HyperCortexGateway> | null = null
 
@@ -73,7 +118,11 @@ function withAppHostMethods(baseApi: any, background: BackgroundClient) {
     ...baseApi,
     host: {
       ...(baseApi.host || {}),
-      getDataDirStatus: () => invoke<DataDirStatus>('data_dir_status'),
+      getDataDirStatus: () => (
+        isDevBrowserBridge()
+          ? readHyperCortexDevDataDirStatus()
+          : invoke<DataDirStatus>('data_dir_status')
+      ),
       pickDataDir: () => invoke<DataDirStatus | null>('pick_data_dir'),
       importLegacyData: async (): Promise<LegacyDataImportResult | null> => {
         const selection = await invoke<{ dir: string } | null>('pick_legacy_data_dir')
@@ -91,7 +140,9 @@ function createHyperCortexAppHostApi() {
     __meta: { runtime: 'ui', appId: 'hypercortex' },
     background: {
       endpoint: async () => {
-        const endpoint = await invoke<{ url: string; token: string }>('backend_endpoint')
+        const endpoint = isDevBrowserBridge()
+          ? await readHyperCortexDevEndpoint()
+          : await invoke<{ url: string; token: string }>('backend_endpoint')
         return {
           mode: 'direct',
           transport: 'local-websocket',

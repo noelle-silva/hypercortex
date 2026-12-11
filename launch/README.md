@@ -26,4 +26,15 @@
 - `pnpm run dev`（vite 配置）与 `pnpm run tauri:dev` 都按 `devServerPort` 对齐前端开发服务器端口。
 - 正式发版包从不包含这份文件。
 
+## eucli-inst 隔离托管清单
+
+`eucli-inst.toml` 与 `eucli-inst-desktop.toml` 声明两档隔离验证运行：端口与 data/temp/logs/evidence/user_data 目录由 `eucli-inst` 统一分配，运行数据不落源码工作区。两档都开启 `[protect] git_clean = true`，托管运行前后核验工作区与 `data` 目录零污染。
+
+| 清单 | 用途 | 模板变量 | 验收原子 |
+| --- | --- | --- | --- |
+| `eucli-inst.toml` | 轻量快检档：拉起真实 Go 后台与 Vite 开发服务器 | `backend_exe`（后台可执行文件路径） | [verify-ui-light](../.dev-tools/general-verification-tools/verify-ui-light/README.md) |
+| `eucli-inst-desktop.toml` | 完整静默实机档：租约临时目录组装桌面副本并隐藏启动 | `app_dir`（装配好的应用包目录） | [verify-desktop-silent](../.dev-tools/general-verification-tools/verify-desktop-silent/README.md) |
+
+清单中的 `[env]` 支持 `{{instance}}`、`{{port.<名称>}}`、`{{dir.<名称>}}` 与 `{{var.<名称>}}` 模板变量；未声明或拼错的变量由 `eucli-inst` 直接拒绝，不会原样输出。
+
 <!-- edm-dep: launch/launch.example.json @ a8319309bf42 -->
