@@ -441,8 +441,9 @@ async function uiPropertyFlow(page, config) {
     // 浏览器会自动探测 /favicon.ico；应用没有站点图标，Vite 开发服务器会回 404。
     // 这是与业务无关的浏览器噪声，在测试侧直接回空响应，避免污染 console error 断言。
     await page.route('**/favicon.ico', route => route.fulfill({ status: 204 }))
-    await installPageErrorListeners()
     await page.goto(config.pageUrl, { waitUntil: 'domcontentloaded', timeout: 60000 })
+    // 页面导航会重置执行环境，页面内异常监听必须在每次导航后重新安装。
+    await installPageErrorListeners()
     await assertWorkspaceReady('首屏')
     await assertInvariants('首屏')
 
