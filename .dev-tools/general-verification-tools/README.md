@@ -10,6 +10,8 @@
 | --- | --- | --- |
 | [verify-static-lint](verify-static-lint/README.md) | 三语言统一静态检查：`tsc --noEmit`、`eslint .`、`backend-go` / `hyp-cli` 双 Go 模块 `golangci-lint`、Rust `cargo clippy -- -D warnings`；`--rust-test` 复用同一零污染保护执行 Rust 单测 | `node verify-static-lint/run.mjs` |
 | [verify-secret-scan](verify-secret-scan/README.md) | 基于 gitleaks 的静态密钥扫描，覆盖工作树、暂存区与全历史 | `node verify-secret-scan/run.mjs` |
+| [verify-ui-light](verify-ui-light/README.md) | 轻量快检档界面验收：`eucli-inst` 托管真实 Go 后台与 Vite，无头 `playwright-cli` 完成仓库创建与持久化回环 | `node verify-ui-light/run.mjs` |
+| [verify-desktop-silent](verify-desktop-silent/README.md) | 完整静默实机档验收：租约内桌面副本、Win32 隐藏窗口硬核验、真机 WebView2 CDP 运行时断言与进程树/端口清零 | `node verify-desktop-silent/run.mjs` |
 
 ## `eucli-run` 封装入口
 
@@ -34,4 +36,4 @@ eucli-run run hypercortex verify-unit
 
 封装统一使用 `ProcessStartInfo('cmd.exe')` `/d /c` 的无插值命令形态：只按动作名从 `eucli-run.json` 取值，不做 PowerShell 变量替换，失败立即透传退出码。因此任意封装都可以安全地嵌套引用其他封装；也可在仓库根直接以 `pwsh` 执行同名动作命令完成同样演练。
 
-<!-- edm-dep: eucli-run.json @ bf4265ee232a -->
+<!-- edm-dep: eucli-run.json @ bc2cf522f728 -->

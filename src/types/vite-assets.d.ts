@@ -17,6 +17,7 @@ declare module 'katex/contrib/auto-render'
 
 interface ImportMetaEnv {
   readonly BASE_URL: string
+  readonly DEV: boolean
 }
 
 interface ImportMeta {

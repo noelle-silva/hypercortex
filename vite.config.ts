@@ -24,6 +24,33 @@ function getPdfjsAssetMime(filePath: string): string {
   return 'application/octet-stream'
 }
 
+// 开发期只读桥接：仅在 Vite 开发服务器且 harness 注入了后台地址与凭据时注册。
+// 正式构建不会调用 configureServer，产物完全不受影响。
+const DEV_ENDPOINT_ROUTE = '/__hypercortex_dev_endpoint'
+
+function createDevEndpointPlugin(): Plugin {
+  return {
+    name: 'hypercortex-dev-endpoint',
+    configureServer(server) {
+      const backendUrl = String(process.env.HYPERCORTEX_DEV_BACKEND_URL || '').trim()
+      const backendToken = String(process.env.HYPERCORTEX_DEV_BACKEND_TOKEN || '').trim()
+      if (!backendUrl || !backendToken) return
+      const dataDir = String(process.env.HYPERCORTEX_DEV_DATA_DIR || '').trim()
+
+      server.middlewares.use((request, response, next) => {
+        if (request.method !== 'GET' || request.url?.split('?', 1)[0] !== DEV_ENDPOINT_ROUTE) {
+          next()
+          return
+        }
+        response.statusCode = 200
+        response.setHeader('Content-Type', 'application/json; charset=utf-8')
+        response.setHeader('Cache-Control', 'no-store')
+        response.end(JSON.stringify({ url: backendUrl, token: backendToken, dataDir }))
+      })
+    },
+  }
+}
+
 function createPdfjsAssetsPlugin(): Plugin {
   let outDir = ''
 
@@ -75,12 +102,16 @@ function createPdfjsAssetsPlugin(): Plugin {
 
 export default defineConfig({
   clearScreen: false,
-  plugins: [react(), createPdfjsAssetsPlugin()],
+  plugins: [react(), createDevEndpointPlugin(), createPdfjsAssetsPlugin()],
   server: {
     host: '127.0.0.1',
     // 端口取自启动配置（launch/launch.local.json 的 devServerPort），缺省 1432。
     port: devServerPort(),
     strictPort: true,
+    watch: {
+      // 扫描构建产物与 Rust/Go 源码目录没有热更新价值，只会拖慢首屏加载。
+      ignored: ['**/src-tauri/**', '**/backend-go/**', '**/dist/**', '**/dist-app/**', '**/.tmp/**'],
+    },
   },
   envPrefix: ['VITE_', 'TAURI_'],
   build: {
